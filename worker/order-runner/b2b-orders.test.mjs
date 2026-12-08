@@ -394,3 +394,14 @@ test("우편번호 검색 실패·복수 정확 후보는 HOLD이고 제출 때 
   await prepareHttpJob({ ...source, executionMode: "SUBMIT" }, { env: { ...env, ENABLE_B2B_HTTP_CART: "true" },
     lookupPostcodes: () => assert.fail("내용 승인 뒤 우편번호 자동 변경 금지"), runVendor: () => assert.fail("잘못된 승인 뒤 실행 금지") });
 });
+
+test("구매 주문발주 양식처럼 납품처가 수취인 이름뿐이면 구조화된 주소를 그대로 쓴다", () => {
+  const structured = row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10", destination: "가상복지센터 (담당자)", recipientName: "가상복지센터 (담당자)", address: "가상시 모의로 1", addressDetail: "", zipcode: "12345" });
+  const planned = planOrders({ ...job([structured]), sourceSystem: "보필" }).rows[0];
+  assert.equal(planned.status, "READY", planned.reason);
+  assert.equal(planned.recipient.name, "가상복지센터 (담당자)");
+  assert.equal(planned.recipient.address, "가상시 모의로 1");
+  // 납품처가 이름과 다르면 기존처럼 납품처를 판정한다.
+  const legacy = planOrders({ ...job([row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10", destination: "가상시 모의로 1 / 다른이름", recipientName: "가상인", address: "가상시 모의로 1" })]), sourceSystem: "보필" }).rows[0];
+  assert.equal(legacy.status, "HOLD");
+});

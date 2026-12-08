@@ -83,7 +83,11 @@ export function normalizeRow(row, job, index) {
   const context = { filename: row.sourceFile ?? job.filename ?? job.sourceFile, memo: row.memo ?? row["비고(내역)"] };
   const center = centerOrderContext(context);
   const vendor = vendorFor(row.sourceSystem || job.sourceSystem);
-  const destination = row.destination ?? row["납품처"];
+  // 구매 주문발주 양식은 납품처 칸이 수취인 이름뿐이고 주소·우편번호가 따로 저장된다(12-08).
+  // 이때 납품처를 "주소 / 이름"으로 다시 나누지 않고 구조화된 값을 그대로 쓴다.
+  const structuredDestination = row.destination !== undefined && norm(row.recipientName) && norm(row.address) &&
+    norm(row.destination) === norm(row.recipientName);
+  const destination = structuredDestination ? undefined : (row.destination ?? row["납품처"]);
   const analysis = destination !== undefined ? analyzeDestination(destination, vendor, context) : null;
   const parsed = analysis?.status === "READY" ? analysis : null;
   const name = norm(row.recipientName || parsed?.name || (!destination && center.centerName));
