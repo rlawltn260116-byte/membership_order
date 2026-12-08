@@ -20,7 +20,7 @@ import * as vendorBoardModule from '../worker/order-runner/vendor-board.mjs';
 import * as jobStageModule from '../worker/order-runner/job-stage.mjs';
 import * as centerQueueModule from '../worker/order-runner/center-queue.mjs';
 import supplierData from '../worker/order-runner/data/supplier-map.json' with { type: 'json' };
-import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON } from '../worker/order-runner/b2b-destination.mjs';
+import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH } from '../worker/order-runner/b2b-destination.mjs';
 import { submissionContent } from '../worker/order-runner/order-approval.mjs';
 import * as classification from '../worker/order-runner/order-classification.mjs';
 import { prepareHttpJob, runQueueVendor } from '../worker/order-runner/b2b-queue.mjs';
@@ -37,7 +37,7 @@ async function screen({ centerQueue } = {}) {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, submissionContent,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,
@@ -560,4 +560,51 @@ test('통합 현황은 오늘 작업을 다섯 단계 열로 보여 주고 보�
   assert.ok(html.includes('aria-label="bad.xlsx 상세 열기"'));
   assert.ok(html.indexOf('aria-label="보류·실패 작업"') < html.indexOf('aria-label="rev.xlsx 상세 열기"'));
   assert.ok(html.includes('aria-label="업체별 발주 현황"'));
+});
+
+test('구매 주문발주 양식은 주소를 우편번호·주소로 나누고, 이름이 불확실한 행만 보류하며, 기존 THKC 양식 경로를 바꾸지 않는다', async () => {
+  // 합성 데이터만 사용한다. 실제 발주서는 저장소·시험에 넣지 않는다.
+  const book = new ExcelJS.Workbook();
+  book.addWorksheet('Sheet1').addRows([
+    ['No', '주문일', '주문번호', '납품처', '납품처연락처', '주소', '상품명', '옵션', '수량', '메모'],
+    [1, '2026-12-08', 'D26120800001', '가상인', '010-1234-5678', '(12345) 가상시 모의로 1 101동', '이동변기 BFMB20 / 블루', '', 2, ''],
+    [2, '2026-12-08', 'D26120800002', '가상인(보조인)', '010-1234-5678', '(12345) 가상시 모의로 2', '이동변기 BFMB20', '블루', 1, ''],
+    [3, '2026-12-08', 'D26120800003', '가상시센터', '010-1234-5678', '(12345) 가상시 모의로 3', '이동변기 BFMB20', '', 1, ''],
+    [4, '2026-12-08', 'D26120800004', '가'.repeat(21), '010-1234-5678', '(12345) 가상시 모의로 4', '이동변기 BFMB20', '', 1, ''],
+    [5, '2026-12-08', 'D26120800005', '가상인', '010-1234-5678', '(12345) 가상시 모의로 5', '이동변기 BFMB20 / 블루', '초록', 1, ''],
+    [6, '2026-12-08', 'D26120800006', '가상인', '010-1234-5678', '(12345) 가상시 모의로 6', '이동변기 BFMB20 / 블루', '', 1, ''],
+  ]);
+  const file = new File([await book.xlsx.writeBuffer()], '20261208_구매 주문발주 모의.xlsx');
+  const app = await screen(); app.render();
+  await app.context.screenActions.handleFile(file, vendorTarget('보필'));
+  app.render();
+  await app.context.screenActions.saveJob();
+  assert.ok(app.saved.length >= 1, '저장된 작업이 없음');
+  const rows = app.saved.flatMap(job => job.rows);
+  assert.equal(rows.length, 6);
+  assert.equal(rows.every(row => row.sourceSystem === '보필'), true);
+  assert.ok(app.saved.every(job => job.filename === file.name));
+  const [ok, paren, center, long, mismatch, plain] = rows;
+  assert.equal(ok.status, 'READY', ok.reason);
+  assert.equal(ok.orderId, 'D26120800001');
+  assert.equal(ok.recipientName, '가상인');
+  assert.equal(ok.recipientPhone, '010-1234-5678');
+  assert.equal(ok.zipcode, '12345');
+  assert.equal(ok.address, '가상시 모의로 1 101동');
+  assert.equal(ok.productName, '이동변기 BFMB20');
+  assert.equal(ok.option, '블루');
+  assert.equal(ok.quantity, '2');
+  assert.equal(ok.customerName, '보필');
+  assert.equal(ok.memo, '');
+  assert.equal(paren.status, 'HOLD');
+  assert.match(paren.reason, /보조 이름·구분자/);
+  assert.equal(center.status, 'HOLD');
+  assert.match(center.reason, /센터·지사/);
+  assert.equal(long.status, 'HOLD');
+  assert.match(long.reason, /20자/);
+  assert.equal(mismatch.status, 'HOLD');
+  assert.match(mismatch.reason, /옵션/);
+  assert.equal(plain.status, 'READY');
+  assert.equal(plain.option, '블루');
+  assert.equal(plain.productName, '이동변기 BFMB20');
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { submissionContent } from "../worker/order-runner/order-approval.mjs";
-import { analyzeDestination, centerOrderContext } from "../worker/order-runner/b2b-destination.mjs";
+import { analyzeDestination, centerOrderContext, RECIPIENT_MAX_LENGTH } from "../worker/order-runner/b2b-destination.mjs";
 import { classifyOrderRow, partitionOrderRows, isPartsOrder, PARTS_ORDER_LABEL, PARTS_ORDER_KIND } from "../worker/order-runner/order-classification.mjs";
 import { inspectWorkbook, selectWorksheet, worksheetMatrix, workbookProblem, duplicateOrderFiles, type SourceWorkbook } from "../worker/order-runner/workbook-policy.mjs";
 import type { Workbook } from "exceljs";
@@ -390,6 +390,85 @@ function parseThkcWorkbookRows(matrix: unknown[][], vendor = "eroum", filename =
   return parsed;
 }
 
+// "구매 주문발주" 양식: 납품처는 수취인 이름만, 주소는 "(우편번호) 주소", 상품명은 "품명 / 옵션" 표기다.
+// 이름이 확실하지 않은 행은 추측하지 않고 HOLD로 보류한다.
+const purchaseOrderHeaderAliases: Record<string, string> = {
+  주문일: "order_date",
+  주문번호: "order_id",
+  납품처: "destination",
+  납품처연락처: "recipient_phone",
+  주소: "address",
+  상품명: "product_name",
+  옵션: "option",
+  수량: "quantity",
+  메모: "memo",
+};
+
+function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
+  const requiredKeys = ["order_id", "destination", "recipient_phone", "address", "product_name", "quantity"];
+  let headerIndex = -1;
+  let mapping: Record<string, number> = {};
+  matrix.slice(0, 25).some((row, rowIndex) => {
+    const found: Record<string, number> = {};
+    row.forEach((value, column) => {
+      const canonical = purchaseOrderHeaderAliases[compactHeader(value)];
+      if (canonical && found[canonical] == null) found[canonical] = column;
+    });
+    if (requiredKeys.every((key) => found[key] != null)) {
+      headerIndex = rowIndex;
+      mapping = found;
+      return true;
+    }
+    return false;
+  });
+  if (headerIndex < 0) return [];
+
+  const parsed: Array<Record<string, unknown>> = [];
+  matrix.slice(headerIndex + 1).forEach((row, index) => {
+    const value = (key: string) => (mapping[key] == null ? "" : workbookText(row[mapping[key]]));
+    if (![...requiredKeys, "option", "order_date", "memo"].some((key) => value(key))) return;
+    const destination = value("destination");
+    const rawAddress = value("address");
+    const addressMatch = /^\((\d{5})\)\s*(.+)$/.exec(rawAddress);
+    const splitProduct = splitThkcProduct(value("product_name"));
+    const optionCell = value("option");
+    let holdReason = "";
+    if (!destination) holdReason = "수취인 없음";
+    else if (/[()/,_]/.test(destination)) holdReason = "납품처에 보조 이름·구분자가 있어 수취인을 확정할 수 없음";
+    else if (/센터|지사/.test(destination)) holdReason = "센터·지사 납품처는 수취인 확정 전 보류";
+    else if (vendor === "bofeel" && destination.length > RECIPIENT_MAX_LENGTH.bofeel) holdReason = `수취인 길이가 사이트 제한 ${RECIPIENT_MAX_LENGTH.bofeel}자를 초과함`;
+    else if (!rawAddress) holdReason = "주소 없음";
+    if (optionCell && splitProduct.option && optionCell !== splitProduct.option && !holdReason) {
+      holdReason = "상품명의 옵션과 옵션 열이 달라 확정할 수 없음";
+    }
+    parsed.push({
+      __line_no: headerIndex + index + 2,
+      source_system: vendor === "bofeel" ? "보필" : "이로움",
+      order_id: value("order_id"),
+      order_date: value("order_date"),
+      category: "급여판매",
+      product_name: splitProduct.productName,
+      option: optionCell || splitProduct.option,
+      quantity: value("quantity"),
+      expected_price: "",
+      customer_name: vendor === "bofeel" ? "보필" : "티에이치케이컴퍼니",
+      recipient_name: destination,
+      recipient_phone: value("recipient_phone"),
+      zipcode: addressMatch ? addressMatch[1] : "",
+      address: addressMatch ? addressMatch[2].trim() : rawAddress,
+      __destination_original: destination,
+      __destination_normalization_notes: [],
+      __destination_hold_reason: holdReason,
+      __recipient_source: "납품처 수취인",
+      __center_order: false,
+      __center_order_evidence: [],
+      address_detail: "",
+      memo: value("memo"),
+    });
+  });
+  return parsed;
+}
+
 async function loadXlsx(file: File) {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
@@ -403,13 +482,14 @@ function parseXlsx(workbook: Workbook, filename: string, selectedSheet: string, 
   const matrix = worksheetMatrix(sheet);
   // 업체 카드에서 올린 파일은 그 업체로 확정한다. 파일명 추정보다 사람이 고른 업체가 우선이다.
   const destinationVendor = target ? (target.channel === "보필" ? "bofeel" : "eroum") : /보필/.test(filename) ? "bofeel" : "eroum";
-  const rows = parseThkcWorkbookRows(matrix, destinationVendor, filename);
-  const generic = rows.length ? [] : parseGenericWorkbookRows(matrix);
+  const thkcRows = parseThkcWorkbookRows(matrix, destinationVendor, filename);
+  const structured = thkcRows.length ? thkcRows : parseOrderPurchaseWorkbookRows(matrix, destinationVendor);
+  const generic = structured.length ? [] : parseGenericWorkbookRows(matrix);
   if (target) {
     const other = generic.map((row) => normalizeChannelName(cell(row, "source_system") || cell(row, "site") || cell(row, "erp"))).find((channel) => channel && channel !== target.channel);
     if (other) throw new Error(`발주서의 업체(${other})가 선택한 업체(${target.channel})와 다릅니다. 업체를 확인해 주세요.`);
   }
-  const parsed = (rows.length ? rows : generic).map((row) => target ? { ...row, source_system: target.channel } : row);
+  const parsed = (structured.length ? structured : generic).map((row) => target ? { ...row, source_system: target.channel } : row);
   if (!parsed.length) {
     throw new Error("지원되는 주문 열을 찾지 못했습니다. THKC 발주서 또는 주문 엑셀 양식을 확인해 주세요.");
   }
