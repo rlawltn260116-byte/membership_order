@@ -435,7 +435,7 @@ function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
     let holdReason = "";
     if (!destination) holdReason = "수취인 없음";
     else if (/[()/,_]/.test(destination)) holdReason = "납품처에 보조 이름·구분자가 있어 수취인을 확정할 수 없음";
-    else if (/센터|지사/.test(destination)) holdReason = "센터·지사 납품처는 수취인 확정 전 보류";
+    // 이 양식의 납품처 이름에 들어간 센터·지사(복지용구센터 등)는 일반 수취인이다. 보류하지 않는다(사용자 지시 12-08).
     else if (vendor === "bofeel" && destination.length > RECIPIENT_MAX_LENGTH.bofeel) holdReason = `수취인 길이가 사이트 제한 ${RECIPIENT_MAX_LENGTH.bofeel}자를 초과함`;
     else if (!rawAddress) holdReason = "주소 없음";
     if (optionCell && splitProduct.option && optionCell !== splitProduct.option && !holdReason) {
