@@ -596,8 +596,8 @@ test('구매 주문발주 양식은 주소를 우편번호·주소로 나누고,
   assert.equal(ok.quantity, '2');
   assert.equal(ok.customerName, '보필');
   assert.equal(ok.memo, '');
-  assert.equal(paren.status, 'HOLD');
-  assert.match(paren.reason, /보조 이름·구분자/);
+  assert.equal(paren.status, 'READY', paren.reason);
+  assert.equal(paren.recipientName, '가상인(보조인)');
   assert.equal(center.status, 'READY', center.reason);
   assert.equal(center.recipientName, '가상시센터');
   assert.equal(long.status, 'HOLD');
