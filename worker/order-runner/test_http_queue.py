@@ -80,6 +80,34 @@ class FakeBofeel:
 
 
 class QueueTests(unittest.TestCase):
+    def test_initial_cart_failure_reports_stage_without_exception_content(self):
+        session = FakeBofeel()
+        session.cart_html = '<form id="frmCart">수취인 전화번호 비밀 HTML</form>'
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
+        with patch('sys.stdout', new=io.StringIO()) as out:
+            run('bofeel', [group('bofeel')], env, session_factory=lambda vendor: session)
+        event = json.loads(out.getvalue())
+        self.assertFalse(event['submissionReady'])
+        self.assertIn('INITIAL_CART:EMPTY_CART_UNVERIFIED', event['reason'])
+        self.assertEqual(event['details'][0]['reason'], event['reason'])
+        self.assertNotIn('전화번호', out.getvalue())
+
+    def test_multiple_bofeel_groups_prepare_clean_and_report_amounts(self):
+        session = FakeBofeel()
+        def verified(session, draft, *args):
+            draft.report['submission_ready'] = True
+            draft.fields += [('settlePrice', '12000'), ('totalDeliveryCharge', '3000')]
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
+        with patch('http_queue.time.sleep'), patch('http_queue.verify_bofeel', side_effect=verified), patch('sys.stdout', new=io.StringIO()) as out:
+            run('bofeel', [group('bofeel'), group('bofeel', [row('bofeel', line=2)])], env, session_factory=lambda vendor: session)
+        result = json.loads(out.getvalue())
+        self.assertTrue(result['submissionReady'])
+        self.assertTrue(result['finalEmpty'])
+        self.assertEqual(session.deleted, 2)
+        self.assertEqual([r['orderGroup'] for r in result['details']], [1, 2])
+        for detail in result['details']:
+            self.assertIn('12000원, 배송비 3000원', detail['reason'])
+
     def test_merged_center_rows_keep_each_selected_workbook_and_original_line(self):
         from copy import deepcopy
         ordinary = group('bofeel')

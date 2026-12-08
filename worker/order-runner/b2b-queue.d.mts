@@ -1,5 +1,6 @@
 export function prepareHttpJob(job: unknown, options?: {
   env?: NodeJS.ProcessEnv;
+  readSubmissions?: () => Promise<Record<string, { state?: string; orderNumber?: string; submittedAt?: string }> | null>;
   reserveLedger?: (requestId: string, sourceKey: string | string[]) => Promise<boolean>;
   lockRow?: (lineNo: number) => Promise<boolean>;
   record?: (lineNo: number, value: { state: "SUBMITTED" | "UNKNOWN"; orderNumber?: string; submittedAt?: string; reason?: string }) => Promise<void>;

@@ -254,6 +254,13 @@ def emit(value):
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
+def safe_failure(error, stage):
+    # 예외 원문은 HTML·고객정보를 포함할 수 있어 고정 코드만 공개한다.
+    kind = 'StopSignalError' if isinstance(error, StopSignalError) else 'LoginError' if isinstance(error, LoginError) else 'InternalError'
+    code = 'EMPTY_CART_UNVERIFIED' if isinstance(error, LoginError) and str(error) == '빈 장바구니 미확인: 변경 없이 중단' else kind
+    return f'HTTP 준비 중단 [{stage}:{code}]. 자동 재시도 없이 장바구니 확인이 필요합니다.'
+
+
 def workbook_problem(group):
     center = [row for row in group.get('rows', []) if row.get('centerQueueId')]
     ordinary = [row for row in group.get('rows', []) if not row.get('centerQueueId')]
@@ -317,10 +324,13 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
     session = session_factory(vendor)
     drafts = []
     stop_requested = False
+    stage = 'LOGIN'
     try:
         # 공급 업체당 이 프로세스 전체에서 한 번만 로그인한다.
         session.login(username, password)
+        stage = 'INITIAL_CART'
         parse_cart(vendor, session.cart_html).require_empty()
+        stage = 'PREPARE_GROUP'
         source, objects = None, {}
         if vendor == 'eroum':
             source = session.read_preparation('/shop/simple_order.php')
@@ -345,7 +355,9 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                     details.append({'lineNo': row['lineNo'], 'status': 'READY', 'productId': row['mapping']['productId'],
                         'quantity': row['quantity'], 'vendor': vendor, 'orderGroup': index + 1,
                         'addressMode': group['addressMode'], 'submissionReady': True,
-                        'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.'})
+                        'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.' +
+                                  (f" 결제금액 {one(draft.fields, 'settlePrice')}원, 배송비 {one(draft.fields, 'totalDeliveryCharge')}원."
+                                   if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else '')})
             except Exception as error:
                 interrupted = True
                 stop_requested = isinstance(error, StopSignalError)
@@ -353,23 +365,31 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 for pending in groups[index:]:
                     for row in pending['rows']:
                         details.append({'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor,
-                                        'reason': 'HTTP 준비 대조 실패. 재시도 없이 중단했으며 장바구니 확인이 필요합니다.'})
+                                        'reason': safe_failure(error, 'PREPARE_GROUP')})
                 break
         if vendor == 'eroum' and not interrupted:
             session.get_cart().require_empty()
-        submission_ready = (len(groups) == len(drafts) == 1 and (vendor == 'bofeel' or len(groups[0]['rows']) == 1) and
-                            drafts[0].report.get('submission_ready') is True)
+        submission_ready = (not interrupted and len(groups) == len(drafts) and
+                            (vendor == 'bofeel' or len(groups) == len(groups[0]['rows']) == 1) and
+                            all(d.report.get('submission_ready') is True for d in drafts))
         emit({'event': 'prepared', 'details': details, 'submissionReady': submission_ready,
               'sourceKey': groups[0]['rows'][0]['sourceKey'] if len(groups) == 1 and len(groups[0]['rows']) == 1 else '',
               'sourceKeys': [r['sourceKey'] for r in groups[0]['rows']] if len(groups) == 1 else [],
               'finalEmpty': not interrupted and session.created_row is None,
               'cartVerified': not interrupted})
         # 금액 검증 뒤에도 부모의 증명·원장·행 잠금 승인이 필요하다.
-        if execution_mode == 'SUBMIT' and submission_ready and env.get('ENABLE_B2B_HTTP_SUBMIT') == 'true':
+        if execution_mode == 'SUBMIT' and len(groups) == 1 and submission_ready and env.get('ENABLE_B2B_HTTP_SUBMIT') == 'true':
+            stage = 'SUBMIT_COMMAND'
             command = json.loads(sys.stdin.readline(4097) or '{}')
             if command.get('submit') is True and command.get('sourceKeys', [command.get('sourceKey')]) == [r['sourceKey'] for r in groups[0]['rows']]:
                 result = submit_prepared(session, drafts[0], authorized=True, environ=env)
                 emit({'event': 'submitted', **result})
+    except Exception as error:
+        stop_requested = isinstance(error, StopSignalError)
+        reason = safe_failure(error, stage)
+        emit({'event': 'prepared', 'submissionReady': False, 'reason': reason,
+              'details': [{'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor, 'reason': reason}
+                          for group in groups for row in group['rows']]})
     finally:
         try:
             if vendor == 'bofeel' and getattr(session, 'retained_for_submit', False) and session.created_row and not getattr(session, 'submission_attempted', False) and not stop_requested:
@@ -390,9 +410,9 @@ def main():
         payload = json.loads(sys.stdin.readline(1_000_001))
         run(args.vendor, payload['groups'], os.environ, execution_mode=payload.get('executionMode', 'PREPARE'))
         return 0
-    except Exception:
+    except Exception as error:
         emit({'event': 'prepared', 'details': [], 'submissionReady': False,
-              'reason': 'HTTP 준비 실패. 자동 재시도 없이 중단했으며 장바구니 확인이 필요합니다.'})
+              'reason': safe_failure(error, 'INPUT_OR_CLEANUP')})
         return 1
 
 

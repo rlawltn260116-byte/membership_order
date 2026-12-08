@@ -671,6 +671,7 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
     for (const [index, row] of rows.entries()) details.push({ lineNo: row.lineNo ?? index + 1, status: "HOLD", reason });
   } else if (httpMode) {
     const result = await prepareHttpJob(job, {
+      readSubmissions: async () => (await database.ref(`${queuePath}/${job.id}/submission/rows`).get()).val(),
       reserveLedger: async (requestId, sourceKey) => (await reserveTrustedSubmissionRequest(requestId, sourceKey)).ok,
       lockRow: async (lineNo) => (await reserveSubmission(job.id, lineNo)).reserved,
       record: async (lineNo, value) => { await database.ref(`${queuePath}/${job.id}/submission/rows/${lineNo}`).update(value); },

@@ -4,6 +4,72 @@ import { createHash } from "node:crypto";
 import { catalog, planOrders, mapProduct, splitDestination, submissionProblem, submitOnePrepared, publicLedgerRowKey, ledgerReservation, usesHttp } from "./b2b-orders.mjs";
 import { prepareHttpJob, runQueueVendor } from "./b2b-queue.mjs";
 import { submissionContent } from "./order-approval.mjs";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+
+test("모의 HTTP 다중 배송지 준비·전체 승인·순차 제출·중단·원장 재실행 차단", async () => {
+  for (const failure of [null, "HOLD", "UNKNOWN"]) {
+    const { value, env } = approved();
+    value.rows = [1, 2, 3].map(n => row({ sourceSystem: "보필", productName: "BFSH10", lineNo: n, address: `시험로 ${n}` }));
+    const sign = () => { value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex"); };
+    sign();
+    Object.assign(env, { ENABLE_B2B_HTTP_CART: "true", BOFEEL_LOGIN_ID: "mock", BOFEEL_LOGIN_PASSWORD: "mock" });
+    let used = [], sends = [], starts = [], saved = [];
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      let current;
+      child.stdin = new Writable({ write(chunk, _, done) {
+        const cmd = JSON.parse(chunk.toString());
+        queueMicrotask(() => {
+          if (cmd.groups) {
+            current = cmd.groups[0].rows[0].lineNo; starts.push(current);
+            const rows = cmd.groups.flatMap(g => g.rows);
+            const ready = !(cmd.executionMode === "SUBMIT" && failure === "HOLD" && current === 2);
+            child.stdout.write(JSON.stringify({ event: "prepared", cartVerified: ready, submissionReady: ready,
+              sourceKeys: rows.map(r => r.sourceKey), details: rows.map(r => ({ lineNo: r.lineNo, status: ready ? "READY" : "HOLD", reason: "모의 금액 검증" })) }) + "\n");
+          } else if (cmd.submit) {
+            sends.push(current);
+            child.stdout.write(JSON.stringify({ event: "submitted", state: failure === "UNKNOWN" && current === 2 ? "UNKNOWN" : "SUBMITTED", orderNumber: `2026120800000${current}` }) + "\n");
+          }
+        }); done();
+      } });
+      child.stdin.on("finish", () => queueMicrotask(() => child.emit("close", 0)));
+      return child;
+    };
+    const options = { env, runVendor: (vendor, groups, opts) => runQueueVendor(vendor, groups, { ...opts, spawn: fakeSpawn }),
+      reserveLedger: async (id, keys) => {
+        const next = ledgerReservation(used, id, Array.isArray(keys) ? keys : [keys], "고정모의원장키".repeat(12));
+        if (!next) return false; used = next; return true;
+      }, lockRow: async () => true, record: async (lineNo, result) => { saved.push({ lineNo, ...result }); } };
+    const prepared = await prepareHttpJob({ ...value, executionMode: "PREPARE" }, options);
+    assert(prepared.canSubmit); assert.equal(prepared.details.length, 3);
+    starts = [];
+    const result = await prepareHttpJob(value, options);
+    assert.deepEqual(starts, failure ? [1, 2] : [1, 2, 3]);
+    assert.deepEqual(sends, failure === "HOLD" ? [1] : failure ? [1, 2] : [1, 2, 3]);
+    assert.equal(result.details[0].submissionState, "SUBMITTED");
+    assert.equal(result.details[0].orderNumber, "20261208000001");
+    if (failure) {
+      assert.equal(result.details[1].submissionState, failure);
+      assert.equal(result.details[2].submissionState, "HOLD");
+    } else assert.deepEqual(saved.map(r => r.orderNumber), ["20261208000001", "20261208000002", "20261208000003"]);
+    const sentCount = sends.length;
+    await prepareHttpJob(value, options);
+    assert.equal(sends.length, sentCount);
+    starts = [];
+    const replay = await prepareHttpJob(value, { ...options, readSubmissions: async () => Object.fromEntries(saved.map(r => [r.lineNo, r])) });
+    assert.deepEqual(starts, []);
+    assert.equal(replay.details[0].submissionState, "SUBMITTED");
+    assert.equal(replay.details[0].orderNumber, "20261208000001");
+    value.rows[2].memo = "승인 뒤 변경";
+    assert.match(submissionProblem(value, env), /승인 내용/);
+    sign(); value.rows[2].status = "HOLD"; sign();
+    starts = [];
+    await prepareHttpJob(value, options);
+    assert.deepEqual(starts, []);
+  }
+});
 
 const row = (changes = {}) => ({ lineNo: 1, sourceSheet: "발주", sourceSystem: "이로움", orderId: "SO1234567890", productName: "자세변환용구 DYJ-03", quantity: 1,
   recipientName: "시험", recipientPhone: "010-0000-0000", zipcode: "04524", address: "시험로 1", addressDetail: "1층", memo: "", status: "READY", ...changes });

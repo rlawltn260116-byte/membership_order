@@ -70,7 +70,7 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
           const details = Array.isArray(event.details) ? event.details : [];
           const valid = details.length === expected.length && details.every((d) => expected.includes(d.lineNo) && ["READY", "HOLD", "FAILED"].includes(d.status) && typeof d.reason === "string") && new Set(details.map((d) => d.lineNo)).size === details.length;
           prepared = { details: valid ? details.map(safeDetail) : [], submissionReady: valid && details.every((d) => d.status === "READY") && event.cartVerified === true && event.submissionReady === true,
-            sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: "HTTP 준비를 완료하지 못했습니다." };
+            sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: typeof event.reason === "string" ? event.reason : "HTTP 준비를 완료하지 못했습니다." };
           if (Array.isArray(event.sourceKeys)) prepared.sourceKeys = event.sourceKeys;
           handling = (async () => {
             if (onPrepared) {
@@ -88,13 +88,13 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
     });
     child.on("close", (code) => {
       submitted?.({ state: "UNKNOWN" }); submitted = null;
-      handling.finally(() => finish(code === 0 && prepared ? prepared : interruptedResult("HTTP 준비가 중단되었습니다. 장바구니 확인이 필요합니다.")));
+      handling.finally(() => finish(prepared && !commandSent ? prepared : code === 0 && prepared ? prepared : interruptedResult(prepared?.reason || "HTTP 준비가 중단되었습니다. 장바구니 확인이 필요합니다.")));
     });
     child.stdin.write(JSON.stringify({ groups, executionMode: submitMode ? "SUBMIT" : "PREPARE" }) + "\n");
   });
 }
 
-export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, reserveLedger, lockRow, record } = {}) {
+export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, reserveLedger, lockRow, record, readSubmissions } = {}) {
   let preparedRows;
   // 우편번호 보완은 PREPARE에서만 한다. 결과는 작업 행에 저장되어 내용 승인에 묶인다.
   if (!isPartsOrder(job) && job.executionMode !== "SUBMIT" && env.ENABLE_B2B_HTTP_CART === "true" && !workbookProblem(job) && job.rows?.length <= 30) {
@@ -117,31 +117,62 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
   }
   const plan = planOrders(job);
   if (job.executionMode === "SUBMIT") {
+    // 재실행 시 기존 결과부터 보존한다. 결과가 하나라도 있으면 자동 이어 제출하지 않는다.
+    if (readSubmissions) {
+      let previous;
+      try { previous = await readSubmissions(); } catch { previous = { unreadable: true }; }
+      if (previous && Object.keys(previous).length) return { canSubmit: false, details: plan.rows.map(row => {
+        const saved = previous[row.lineNo];
+        const submitted = saved?.state === "SUBMITTED" && /^[A-Za-z0-9-]{8,40}$/.test(saved.orderNumber ?? "") && saved.submittedAt;
+        return { lineNo: row.lineNo, status: submitted ? "READY" : "HOLD",
+          submissionState: submitted ? "SUBMITTED" : saved?.state === "UNKNOWN" || saved?.state === "SUBMITTING" ? "UNKNOWN" : "HOLD",
+          ...(submitted ? { orderNumber: saved.orderNumber, submittedAt: saved.submittedAt } : {}),
+          reason: submitted ? "기존 HTTP 주문 접수 결과를 보존했습니다." : "기존 제출 이력·잠금 또는 조회 실패로 중단했습니다. 사람이 결과를 확인해야 합니다." };
+      }) };
+    }
     const problem = submissionProblem(job, env);
     if (problem) return { canSubmit: false, details: plan.rows.map((r) => ({ lineNo: r.lineNo, status: "HOLD",
       reason: [problem, r.reason].filter(Boolean).join("; "), reviewNotes: r.reviewNotes, normalizationNotes: r.normalizationNotes ?? [] })) };
   }
   const details = plan.rows.filter((r) => r.status === "HOLD").map((r) => ({ lineNo: r.lineNo, status: "HOLD", reason: r.reason, reviewNotes: r.reviewNotes }));
-  let canSubmit = false;
+  let canSubmit = plan.groups.length > 0 && plan.rows.every(row => row.status === "READY");
   for (const vendor of ["eroum", "bofeel"]) {
     const groups = plan.groups.filter((g) => g.vendor === vendor);
     if (!groups.length) continue;
     if (vendor !== "bofeel") {
+      canSubmit = false;
       details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움은 기존 Playwright 경로에서 처리해야 합니다." }))));
       continue;
     }
-    const result = await runVendor(vendor, groups, { env, submitMode: job.executionMode === "SUBMIT",
-      onPrepared: job.executionMode === "SUBMIT" ? async (prepared, transport) => await submitOnePrepared({ job, prepared, env, reserveLedger, lockRow, record, transport }) : undefined });
-    for (const row of groups.flatMap((g) => g.rows)) {
+    // 전체 작업 승인은 유지하고, 제출 프로세스는 배송지마다 순서대로 끝낸다.
+    const batches = job.executionMode === "SUBMIT" ? groups.map(group => [group]) : [groups];
+    let stopped = false;
+    for (const batch of batches) {
+    if (stopped) {
+      details.push(...batch.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", submissionState: "HOLD", reason: "앞 배송지 처리 중단으로 요청하지 않았습니다." }))));
+      continue;
+    }
+    const groupIndex = plan.groups.indexOf(batch[0]);
+    let result;
+    try {
+      result = await runVendor(vendor, batch, { env, submitMode: job.executionMode === "SUBMIT",
+        onPrepared: job.executionMode === "SUBMIT" ? async (prepared, transport) => await submitOnePrepared({ job, prepared, groupIndex, env, reserveLedger, lockRow, record, transport }) : undefined });
+    } catch {
+      result = { details: [], submissionReady: false, reason: "HTTP 처리 연결 실패로 중단했습니다." };
+    }
+    for (const row of batch.flatMap((g) => g.rows)) {
       const detail = result.details.find((d) => d.lineNo === row.lineNo) ?? { lineNo: row.lineNo, status: "HOLD", reason: result.reason };
       if (job.executionMode === "SUBMIT") {
+        detail.orderGroup = groupIndex + 1;
         const submission = result.submission;
-        if (submission?.state === "SUBMITTED") Object.assign(detail, { status: "READY", orderNumber: submission.orderNumber, submittedAt: submission.submittedAt, reason: "HTTP 주문 접수 번호를 확인했습니다." });
-        else Object.assign(detail, { status: "HOLD", submissionState: submission?.state || "HOLD", reason: submission?.reason || "제출 필드 검증 미완료로 HTTP 제출을 잠갔습니다." });
+        if (submission?.state === "SUBMITTED") Object.assign(detail, { status: "READY", submissionState: "SUBMITTED", orderNumber: submission.orderNumber, submittedAt: submission.submittedAt, reason: "HTTP 주문 접수 번호를 확인했습니다." });
+        else Object.assign(detail, { status: "HOLD", submissionState: submission?.state || "HOLD", reason: submission?.reason || result.reason || "제출 필드 검증 미완료로 HTTP 제출을 잠갔습니다." });
       }
       details.push(detail);
     }
-    canSubmit = plan.groups.length === 1 && plan.rows.every(row => row.status === "READY") && result.submissionReady === true && env.ENABLE_B2B_HTTP_SUBMIT === "true" && httpSubmitAllowed(vendor, env);
+    stopped = job.executionMode === "SUBMIT" && result.submission?.state !== "SUBMITTED";
+    canSubmit = canSubmit && result.submissionReady === true && env.ENABLE_B2B_HTTP_SUBMIT === "true" && httpSubmitAllowed(vendor, env);
+    }
   }
   for (const detail of details) {
     const row = plan.rows.find(row => row.lineNo === detail.lineNo);

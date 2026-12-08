@@ -205,7 +205,7 @@ export function submissionProblem(job, env = process.env, time = Date.now()) {
   if (job.executionMode !== "SUBMIT" || job.claimedFromStatus !== "SUBMIT_QUEUED" || review.reviewedFromStatus !== "REVIEWED" || review.decision !== "ACCEPTED" || review.finalSubmissionApproved !== true) return "검토 완료와 운영 페이지 주문 확정 이력이 필요합니다.";
   const plan = planOrders(job);
   if (!plan.groups.length || plan.groups.some(group => !httpSubmitAllowed(group.vendor, env))) return "HTTP 제출 허용 업체 목록에 없는 업체입니다.";
-  if (!job.rows?.length || plan.groups.length !== 1 || plan.rows.some(row => row.status !== "READY") ||
+  if (!job.rows?.length || plan.rows.some(row => row.status !== "READY") ||
       (plan.groups[0].vendor !== "bofeel" && job.rows.length !== 1)) return "한 번에 검증된 배송지 주문 한 건만 제출할 수 있습니다.";
   const key = env.FINAL_SUBMISSION_APPROVAL_KEY ?? "";
   const request = review.submissionRequestId ?? "";
@@ -239,16 +239,17 @@ export function ledgerReservation(used, requestId, sourceKeys, secret) {
 }
 
 // 콜백은 기존 신뢰 원장과 Firebase 행 잠금에 연결된다. 전송은 잠금 저장 뒤 딱 한 번만 호출한다.
-export async function submitOnePrepared({ job, prepared, env = process.env, reserveLedger, lockRow, record, transport }) {
+export async function submitOnePrepared({ job, prepared, groupIndex = 0, env = process.env, reserveLedger, lockRow, record, transport }) {
   const problem = submissionProblem(job, env);
   if (problem) return { state: "HOLD", reason: problem };
   const plan = planOrders(job);
-  if (plan.groups.length !== 1 || plan.rows.some(row => row.status !== "READY") || !prepared.submissionReady) return { state: "HOLD", reason: "상품·배송지·제출 필드 대조가 끝나지 않았습니다." };
-  const rows = plan.rows, keys = rows.map(row => row.sourceKey);
+  if (!Number.isInteger(groupIndex) || !plan.groups[groupIndex] || plan.rows.some(row => row.status !== "READY") || !prepared.submissionReady) return { state: "HOLD", reason: "상품·배송지·제출 필드 대조가 끝나지 않았습니다." };
+  const rows = plan.groups[groupIndex].rows, keys = rows.map(row => row.sourceKey);
   if (![reserveLedger, lockRow, record, transport].every((callback) => typeof callback === "function")) return { state: "HOLD", reason: "원장·잠금·결과 저장·전송 연결이 필요합니다." };
   const preparedKeys = prepared.sourceKeys ?? [prepared.sourceKey];
   if (JSON.stringify(preparedKeys) !== JSON.stringify(keys)) return { state: "HOLD", reason: "준비한 원본 행이 다릅니다." };
-  if (!await reserveLedger(job.dashboardReview.submissionRequestId, keys.length === 1 ? keys[0] : keys)) return { state: "HOLD", reason: "일회성 원장을 예약하지 못했거나 이미 사용한 행입니다." };
+  const requestId = job.dashboardReview.submissionRequestId + (plan.groups.length > 1 ? `-group-${groupIndex + 1}` : "");
+  if (!await reserveLedger(requestId, keys.length === 1 ? keys[0] : keys)) return { state: "HOLD", reason: "일회성 원장을 예약하지 못했거나 이미 사용한 행입니다." };
   for (const row of rows) if (!await lockRow(row.lineNo)) return { state: "HOLD", reason: "행 제출 잠금이 있거나 결과 확인이 필요합니다." };
   try {
     const result = await transport();
