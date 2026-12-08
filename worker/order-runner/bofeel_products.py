@@ -7,8 +7,8 @@ from http_login_draft import LoginError
 
 
 def option_label(value):
-    # 수량 구간 뒤의 가격 안내는 상품 옵션 식별에 포함하지 않는다.
-    return re.sub(r'\s*\(개당\s*:?.*$', '', value).strip()
+    # 수량 구간 뒤의 가격 안내는 상품 옵션 식별에 포함하지 않는다. '( 개당'처럼 괄호 뒤 공백도 있다(BFSC-01).
+    return re.sub(r'\s*\(\s*개당\s*:?.*$', '', value).strip()
 
 
 def product_fields(session, source, mapping, quantity):
@@ -18,8 +18,8 @@ def product_fields(session, source, mapping, quantity):
         raise LoginError('구매 불가 상품')
     if not 1 <= quantity <= 1000:
         raise LoginError('장바구니 수량 범위 밖')
-    tier = re.fullmatch(r'(\d+)개\s*~\s*(\d+)개', mapping['optionName'].split(' / ')[-1])
-    minimum = re.fullmatch(r'(\d+)개 이상', mapping['optionName'].split(' / ')[-1])
+    tier = re.fullmatch(r'(\d+)개\s*[~-]\s*(\d+)개', mapping['optionName'].split(' / ')[-1])
+    minimum = re.fullmatch(r'(\d+)개\s*이상', mapping['optionName'].split(' / ')[-1])
     if (tier and not int(tier[1]) <= quantity <= int(tier[2])) or (minimum and quantity < int(minimum[1])):
         raise LoginError('합산 수량과 승인 옵션 구간 불일치')
     if one(fields, 'optionFl') == 'n':

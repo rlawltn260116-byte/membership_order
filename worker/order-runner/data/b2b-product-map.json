@@ -217,6 +217,521 @@
           "optionSno": "6624"
         }
       ]
+    },
+    {
+      "model": "BFMB8",
+      "optionLabel": "색상",
+      "names": [
+        "BFMB8",
+        "이동변기 BFMB8"
+      ],
+      "goodsNo": "1000000017",
+      "options": [
+        {
+          "name": "베이지",
+          "optionSno": "1847"
+        },
+        {
+          "name": "브라운",
+          "optionSno": "5094"
+        }
+      ]
+    },
+    {
+      "model": "BFMB4",
+      "optionLabel": "색상",
+      "names": [
+        "BFMB4",
+        "이동변기 BFMB4"
+      ],
+      "goodsNo": "1000000018",
+      "options": [
+        {
+          "name": "브라운",
+          "optionSno": "4741"
+        },
+        {
+          "name": "와인",
+          "optionSno": "4742"
+        }
+      ]
+    },
+    {
+      "model": "SAMB",
+      "optionLabel": "색상",
+      "names": [
+        "SAMB",
+        "이동변기 SAMB"
+      ],
+      "goodsNo": "1000000020",
+      "options": [
+        {
+          "name": "블루",
+          "optionSno": "298"
+        },
+        {
+          "name": "레드",
+          "optionSno": "299"
+        }
+      ]
+    },
+    {
+      "model": "BOFEEL8",
+      "optionLabel": "색상",
+      "names": [
+        "BOFEEL8",
+        "BOFEEL 8",
+        "목욕의자 BOFEEL8",
+        "목욕의자 BOFEEL 8"
+      ],
+      "goodsNo": "1000000012",
+      "options": [
+        {
+          "name": "블루 / 1개 ~ 2개",
+          "optionSno": "1087"
+        },
+        {
+          "name": "블루 / 3개 ~ 4개",
+          "optionSno": "1088"
+        },
+        {
+          "name": "블루 / 5개 이상",
+          "optionSno": "1089"
+        },
+        {
+          "name": "레드 / 1개 ~ 2개",
+          "optionSno": "1090"
+        },
+        {
+          "name": "레드 / 3개 ~ 4개",
+          "optionSno": "1091"
+        },
+        {
+          "name": "레드 / 5개 이상",
+          "optionSno": "1092"
+        }
+      ]
+    },
+    {
+      "model": "BOFEEL9",
+      "optionLabel": "색상",
+      "names": [
+        "BOFEEL9",
+        "BOFEEL 9",
+        "목욕의자 BOFEEL9",
+        "목욕의자 BOFEEL 9"
+      ],
+      "goodsNo": "1000000014",
+      "options": [
+        {
+          "name": "파스텔블루 / 1개 ~ 2개",
+          "optionSno": "2704"
+        },
+        {
+          "name": "파스텔블루 / 3개 ~ 4개",
+          "optionSno": "4458"
+        },
+        {
+          "name": "파스텔블루 / 5개 이상",
+          "optionSno": "4459"
+        },
+        {
+          "name": "파스텔핑크 / 1개 ~ 2개",
+          "optionSno": "4280"
+        },
+        {
+          "name": "파스텔핑크 / 3개 ~ 4개",
+          "optionSno": "4460"
+        },
+        {
+          "name": "파스텔핑크 / 5개 이상",
+          "optionSno": "4461"
+        }
+      ]
+    },
+    {
+      "model": "BOFEEL10",
+      "names": [
+        "BOFEEL10",
+        "목욕의자 BOFEEL10"
+      ],
+      "goodsNo": "1000000013",
+      "options": [
+        {
+          "name": "1개-2개",
+          "optionSno": "4455"
+        },
+        {
+          "name": "3개-4개",
+          "optionSno": "4456"
+        },
+        {
+          "name": "5개 이상",
+          "optionSno": "4457"
+        }
+      ]
+    },
+    {
+      "model": "BFSC-01",
+      "names": [
+        "BFSC-01",
+        "성인용보행기 BFSC-01"
+      ],
+      "goodsNo": "1000000658",
+      "options": [
+        {
+          "name": "1개 ~ 2개",
+          "optionSno": "5344"
+        },
+        {
+          "name": "3개 이상",
+          "optionSno": "5345"
+        }
+      ]
+    },
+    {
+      "model": "BFMB-109",
+      "names": [
+        "BFMB-109",
+        "이동변기 BFMB-109"
+      ],
+      "goodsNo": "1000000653",
+      "options": [
+        {
+          "name": "",
+          "optionSno": "5314"
+        }
+      ]
+    },
+    {
+      "model": "BFSH-202",
+      "names": [
+        "BFSH-202",
+        "안전손잡이 BFSH-202"
+      ],
+      "goodsNo": "1000000735",
+      "options": [
+        {
+          "name": "",
+          "optionSno": "7470"
+        }
+      ]
+    },
+    {
+      "model": "BFTL4 (대변기)",
+      "names": [
+        "BFTL4 (대변기)",
+        "BFTL4",
+        "간이변기 BFTL4",
+        "간이변기 BFTL4 (대변기)"
+      ],
+      "goodsNo": "1000000063",
+      "options": [
+        {
+          "name": "1개 ~ 5개",
+          "optionSno": "3233"
+        },
+        {
+          "name": "6개 이상",
+          "optionSno": "3375"
+        }
+      ]
+    },
+    {
+      "model": "BFTL5 (남)",
+      "names": [
+        "BFTL5 (남)",
+        "BFTL5",
+        "간이변기 BFTL5",
+        "간이변기 BFTL5 (남)"
+      ],
+      "goodsNo": "1000000064",
+      "options": [
+        {
+          "name": "1개 ~ 11개",
+          "optionSno": "1109"
+        },
+        {
+          "name": "12개 이상",
+          "optionSno": "3376"
+        }
+      ]
+    },
+    {
+      "model": "BFTL6 (여)",
+      "names": [
+        "BFTL6 (여)",
+        "BFTL6",
+        "간이변기 BFTL6",
+        "간이변기 BFTL6 (여)"
+      ],
+      "goodsNo": "1000000065",
+      "options": [
+        {
+          "name": "1개 ~ 11개",
+          "optionSno": "1111"
+        },
+        {
+          "name": "12개 이상",
+          "optionSno": "3377"
+        }
+      ]
+    },
+    {
+      "model": "올인원 논슬립 매트",
+      "names": [
+        "올인원 논슬립 매트",
+        "미끄럼방지매트리스 올인원 논슬립 매트"
+      ],
+      "goodsNo": "1000000774",
+      "options": [
+        {
+          "name": "1개~9개",
+          "optionSno": "7601"
+        },
+        {
+          "name": "10개 이상",
+          "optionSno": "7603"
+        }
+      ]
+    },
+    {
+      "model": "KH-102 (남성용)",
+      "names": [
+        "KH-102 (남성용)",
+        "KH-102",
+        "미끄럼방지양말 KH-102",
+        "미끄럼방지양말 KH-102 (검정, 남성용)"
+      ],
+      "goodsNo": "1000000142",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1033"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "3846"
+        }
+      ]
+    },
+    {
+      "model": "KH-103 (여성용)",
+      "names": [
+        "KH-103 (여성용)",
+        "KH-103",
+        "미끄럼방지양말 KH-103",
+        "미끄럼방지양말 KH-103 (회색, 여성용 수면양말)"
+      ],
+      "goodsNo": "1000000143",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1035"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "3847"
+        }
+      ]
+    },
+    {
+      "model": "KH-104 (여성용)",
+      "names": [
+        "KH-104 (여성용)",
+        "KH-104",
+        "미끄럼방지양말 KH-104",
+        "미끄럼방지양말 KH-104 (회색, 여성용 수면양말)"
+      ],
+      "goodsNo": "1000000144",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1037"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "3848"
+        }
+      ]
+    },
+    {
+      "model": "KH-105 (남성용)",
+      "names": [
+        "KH-105 (남성용)",
+        "KH-105",
+        "미끄럼방지양말 KH-105",
+        "미끄럼방지양말 KH-105 (검정, 남성용 수면양말)"
+      ],
+      "goodsNo": "1000000145",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1039"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "3849"
+        }
+      ]
+    },
+    {
+      "model": "KH-108 (여성용)",
+      "names": [
+        "KH-108 (여성용)",
+        "KH-108",
+        "미끄럼방지양말 KH-108",
+        "미끄럼방지양말 KH-108 (흰색, 여성용)"
+      ],
+      "goodsNo": "1000000265",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1041"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "1042"
+        }
+      ]
+    },
+    {
+      "model": "KH-109 (남성용)",
+      "names": [
+        "KH-109 (남성용)",
+        "KH-109",
+        "미끄럼방지양말 KH-109",
+        "미끄럼방지양말 KH-109 (흰색, 남성용)"
+      ],
+      "goodsNo": "1000000266",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "1043"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "1044"
+        }
+      ]
+    },
+    {
+      "model": "KH-110",
+      "names": [
+        "KH-110",
+        "미끄럼방지양말 KH-110",
+        "미끄럼방지양말 KH-110(여성용)"
+      ],
+      "goodsNo": "1000000425",
+      "options": [
+        {
+          "name": "1개 ~ 99개",
+          "optionSno": "2397"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "2398"
+        }
+      ]
+    },
+    {
+      "model": "KH-111",
+      "names": [
+        "KH-111",
+        "미끄럼방지양말 KH-111",
+        "미끄럼방지양말 KH-111(여성용)"
+      ],
+      "goodsNo": "1000000426",
+      "options": [
+        {
+          "name": "1개~99개",
+          "optionSno": "2574"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "2396"
+        }
+      ]
+    },
+    {
+      "model": "KHP-106(여성용)",
+      "names": [
+        "KHP-106(여성용)",
+        "KHP-106",
+        "미끄럼방지양말 KHP-106",
+        "미끄럼방지양말 KHP-106 (회색, 여성용)"
+      ],
+      "goodsNo": "1000000496",
+      "options": [
+        {
+          "name": "1개~99개",
+          "optionSno": "2953"
+        },
+        {
+          "name": "100개 이상",
+          "optionSno": "2954"
+        }
+      ]
+    },
+    {
+      "model": "KHP-107(남성용)",
+      "names": [
+        "KHP-107(남성용)",
+        "KHP-107",
+        "미끄럼방지양말 KHP-107",
+        "미끄럼방지양말 KHP-107 (회색, 남성용)"
+      ],
+      "goodsNo": "1000000497",
+      "options": [
+        {
+          "name": "1개~99개",
+          "optionSno": "2951"
+        },
+        {
+          "name": "100개이상",
+          "optionSno": "2952"
+        }
+      ]
+    },
+    {
+      "model": "꿈치1",
+      "names": [
+        "꿈치1",
+        "꿈치-1",
+        "미끄럼방지양말 꿈치-1",
+        "미끄럼방지양말 꿈치-1 (핑크, 여성용)"
+      ],
+      "goodsNo": "1000000686",
+      "options": [
+        {
+          "name": "1개~99개",
+          "optionSno": "6642"
+        },
+        {
+          "name": "100개이상",
+          "optionSno": "6643"
+        }
+      ]
+    },
+    {
+      "model": "꿈치2",
+      "names": [
+        "꿈치2",
+        "꿈치-2",
+        "미끄럼방지양말 꿈치-2",
+        "미끄럼방지양말 꿈치-2 (보라, 여성용)"
+      ],
+      "goodsNo": "1000000687",
+      "options": [
+        {
+          "name": "1개~99개",
+          "optionSno": "6640"
+        },
+        {
+          "name": "100개이상",
+          "optionSno": "6641"
+        }
+      ]
     }
   ]
 }

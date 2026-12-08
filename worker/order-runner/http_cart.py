@@ -263,12 +263,13 @@ def parse_cart(vendor, html):
             cart_id = a.get('data-ctid', '')
         else:
             product, name = a.get('data-goods-no', ''), a.get('data-goods-nm', '')
-            # 이 모델의 사이트 상품명 뒤에는 입고 예정 안내가 붙는다. 모델 표기만 분리한다.
-            name = re.sub(r'^(동행\(sk-130\))\s+\[.*$', r'\1', name)
+            # 사이트 상품명 뒤에는 '[ 입고 예정 안내', '[ 2일 출고지연 ]' 같은 출고 안내가 붙는다(동행 sk-130, BFSC-01,
+            # BFMB-109, BFSH-202, 올인원 논슬립 매트 등 12-08 조회). 안내 문구는 바뀌므로 모델 표기만 남긴다.
+            name = re.sub(r'\s+\[.*$', '', name)
             quantity = positive_int(a.get('data-default-goods-cnt', ''))
             # 장바구니는 분리형 옵션을 '블루/1개 ~ 2개'처럼 공백 없는 '/'로 표시한다(2026-11-11 실제 확인).
             # 연결표 표기 '블루 / 1개 ~ 2개'와 같게 구분자 앞뒤 공백을 정규화한다.
-            option = ' / '.join(re.sub(r'\s*\(개당\s*:?.*$', '', part).strip()
+            option = ' / '.join(re.sub(r'\s*\(\s*개당\s*:?.*$', '', part).strip()
                                 for part in re.split(r'\s*/\s*', normal(a.get('data-option-nm', ''))))
             cart_id = a.get('value', '')
             displays = [n.text() for n in tr.all('strong') if n.parent and n.parent.has_class('order_goods_num')]

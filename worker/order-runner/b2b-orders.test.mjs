@@ -405,3 +405,101 @@ test("구매 주문발주 양식처럼 납품처가 수취인 이름뿐이면 �
   const legacy = planOrders({ ...job([row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10", destination: "가상시 모의로 1 / 다른이름", recipientName: "가상인", address: "가상시 모의로 1" })]), sourceSystem: "보필" }).rows[0];
   assert.equal(legacy.status, "HOLD");
 });
+
+test("12-08 보필 사이트 조회로 추가한 상품은 구매 주문발주 표기와 옵션 열 값을 정확한 상품·옵션 번호로 연결한다", () => {
+  const cases = [
+    // [품명, 옵션 열, 수량, 상품번호, 옵션번호]
+    ["이동변기 BFMB8 / 브라운", "", 1, "1000000017", "5094"],
+    ["이동변기 BFMB8 / 브라운", "브라운", 1, "1000000017", "5094"],
+    ["이동변기 BFMB8", "브라운", 1, "1000000017", "5094"],
+    ["이동변기 BFMB8 / 베이지", "", 2, "1000000017", "1847"],
+    ["이동변기 BFMB4 / 브라운", "", 1, "1000000018", "4741"],
+    ["이동변기 BFMB4", "브라운", 1, "1000000018", "4741"],
+    ["이동변기 BFMB4 / 와인", "", 1, "1000000018", "4742"],
+    ["이동변기 SAMB / 블루", "", 1, "1000000020", "298"],
+    ["이동변기 SAMB / 레드", "레드", 1, "1000000020", "299"],
+    ["목욕의자 BOFEEL8 / 블루", "", 1, "1000000012", "1087"],
+    ["목욕의자 BOFEEL 8 / 레드", "", 3, "1000000012", "1091"],
+    ["목욕의자 BOFEEL8 / 레드", "", 5, "1000000012", "1092"],
+    ["목욕의자 BOFEEL9 / 블루", "", 1, "1000000014", "2704"],
+    ["목욕의자 BOFEEL 9 / 핑크", "", 4, "1000000014", "4460"],
+    ["목욕의자 BOFEEL9", "핑크", 6, "1000000014", "4461"],
+    ["목욕의자 BOFEEL10", "", 2, "1000000013", "4455"],
+    ["BOFEEL10", "", 3, "1000000013", "4456"],
+    ["목욕의자 BOFEEL10", "", 5, "1000000013", "4457"],
+    ["성인용보행기 BFSC-01", "", 2, "1000000658", "5344"],
+    ["성인용보행기 BFSC-01", "", 3, "1000000658", "5345"],
+    ["이동변기 BFMB-109", "", 1, "1000000653", "5314"],
+    ["안전손잡이 BFSH-202", "", 1, "1000000735", "7470"],
+    ["간이변기 BFTL4 (대변기)", "", 5, "1000000063", "3233"],
+    ["간이변기 BFTL5 (남)", "", 12, "1000000064", "3376"],
+    ["간이변기 BFTL6 (여)", "", 1, "1000000065", "1111"],
+    ["미끄럼방지매트리스 올인원 논슬립 매트", "", 10, "1000000774", "7603"],
+    ["미끄럼방지양말 KH-102 (검정, 남성용)", "", 6, "1000000142", "1033"],
+    ["미끄럼방지양말 KH-110(여성용)", "", 100, "1000000425", "2398"],
+    ["미끄럼방지양말 KHP-107 (회색, 남성용)", "", 100, "1000000497", "2952"],
+    ["미끄럼방지양말 꿈치-1 (핑크, 여성용)", "", 99, "1000000686", "6642"],
+    // 기존 연결은 그대로다.
+    ["이동변기 BFMB20 / 블루", "블루", 1, "1000000674", "6348"],
+    ["목욕의자 BOFEEL11 / 블루", "", 1, "1000000576", "4677"],
+    ["성인용보행기 동행(sk-130) / 그린체크", "", 1, "1000000605", "4699"],
+    ["성인용보행기 장수(sk-120)", "", 1, "1000000084", "792"],
+    ["안전손잡이 BFSH10", "", 1, "1000000025", "31"],
+    ["이동변기 BFMB5", "", 1, "1000000675", "6350"],
+  ];
+  for (const [productName, option, quantity, productId, optionId] of cases) {
+    const mapped = mapProduct("bofeel", { productName, option, quantity });
+    assert.equal(mapped.status, "READY", `${productName} ${option}`);
+    assert.equal(mapped.productId, productId, productName);
+    assert.equal(mapped.optionId, optionId, `${productName} ${option} ${quantity}`);
+  }
+});
+
+test("12-08 추가 상품의 색상 누락·불일치·부품·미확인 표기는 추측하지 않고 HOLD한다", () => {
+  for (const [productName, option, reason] of [
+    ["이동변기 BFMB8", "", "색상 미기재: 사람 검수 필요"],
+    ["이동변기 BFMB4", "", "색상 미기재: 사람 검수 필요"],
+    ["목욕의자 BOFEEL8", "", "색상 미기재: 사람 검수 필요"],
+    ["이동변기 BFMB8 / 브라운", "베이지", "품명의 옵션과 별도 옵션 열이 다릅니다."],
+    ["이동변기 BFMB8 / 와인", "", "확인된 사이트 옵션 식별자가 없습니다."],
+    ["목욕의자 BOFEEL 8 / 핑크", "", "확인된 사이트 옵션 식별자가 없습니다."],
+    ["BFMB8 부품", "", "확인된 사이트 옵션 식별자가 없습니다."],
+    ["이동변기부품 BFMB8 부품", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["이동변기부품 BFMB4 부품", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["이동변기부품 SAMB 부품", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["목욕의자 BOFEEL8 부품", "", "확인된 사이트 옵션 식별자가 없습니다."],
+    ["미끄럼방지양말 KH-101 (핑크, 여성용)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["미끄럼방지양말 NEO-1 (회색)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["요실금팬티 GHP-03 / 살구 (95)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+    ["이동변기 BFMB80 / 브라운", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
+  ]) {
+    const mapped = mapProduct("bofeel", { productName, option, quantity: 1 });
+    assert.equal(mapped.status, "HOLD", productName);
+    assert.equal(mapped.reason, reason, productName);
+    assert.equal(mapped.optionId, undefined, productName);
+  }
+  // 수량이 없거나 구간 밖이면 수량 구간 옵션을 고르지 않는다.
+  for (const quantity of [0, undefined, 1.5]) assert.equal(mapProduct("bofeel", { productName: "목욕의자 BOFEEL10", quantity }).status, "HOLD");
+});
+
+test("보필 연결표의 별칭·모델·옵션 번호는 상품끼리 겹치지 않는다", () => {
+  const aliases = catalog.bofeel.flatMap(item => item.names);
+  assert.equal(new Set(aliases).size, aliases.length);
+  const models = catalog.bofeel.map(item => item.model);
+  assert.equal(new Set(models).size, models.length);
+  const goods = catalog.bofeel.map(item => item.goodsNo);
+  assert.equal(new Set(goods).size, goods.length);
+  for (const item of catalog.bofeel) {
+    assert.match(item.goodsNo, /^\d{10}$/);
+    assert.ok(item.options.length > 0);
+    for (const option of item.options) assert.match(option.optionSno, /^\d+$/);
+    assert.equal(new Set(item.options.map(o => o.name)).size, item.options.length, item.model);
+  }
+});
+
+test("구매 주문발주 BFMB8 행은 발주처 보필로 분류되고 준비 계획에서 READY다", () => {
+  const plan = planOrders(job([row({ sourceSystem: "보필", productName: "이동변기 BFMB8", option: "브라운" }),
+    row({ sourceSystem: "보필", productName: "이동변기 BFMB4 / 브라운", lineNo: 2 })]));
+  assert.deepEqual(plan.rows.map(r => r.status), ["READY", "READY"]);
+  assert.deepEqual(plan.rows.map(r => r.mapping.optionId), ["5094", "4741"]);
+});

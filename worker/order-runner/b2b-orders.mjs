@@ -10,7 +10,7 @@ import { resolveBofeelPostcode } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
 const norm = (v) => String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
-const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운: "파스텔브라운" }, BOFEEL11: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, "동행(sk-130)": { 그린체크: "체크그린" } } };
+const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운: "파스텔브라운" }, BOFEEL11: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, BOFEEL9: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, "동행(sk-130)": { 그린체크: "체크그린" } } };
 export function vendorFor(value) {
   return ({ 이로움: "eroum", THK: "eroum", THKC: "eroum", eroum: "eroum", 보필: "bofeel", bofeel: "bofeel" })[norm(value)] ?? null;
 }
@@ -57,7 +57,8 @@ export function mapProduct(vendor, row) {
   let wanted = explicit || suffix;
   wanted = optionAliases[vendor]?.[item.model]?.[wanted] ?? wanted;
   // 수량 구간은 수량으로 계산하지만 색상 등 사람이 고르는 옵션은 채우지 않는다.
-  const quantityTier = /^\d+개\s*(?:~\s*\d+개|이상)$/;
+  // 사이트 구간 표기는 `1개 ~ 2개`·`1개-2개`(BOFEEL10)·`100개이상`(공백 없음)이 섞여 있다(12-08 조회).
+  const quantityTier = /^\d+개\s*(?:[~-]\s*\d+개|이상)$/;
   const needsChoice = item.options.some(option => option.name.split(" / ").some(part => part && !quantityTier.test(part)));
   if (!wanted && needsChoice) {
     const note = `${item.optionLabel || "옵션"} 미기재: 사람 검수 필요`;
@@ -67,8 +68,8 @@ export function mapProduct(vendor, row) {
   const options = item.options.filter((option) => {
     if (option.name === wanted) return true;
     const parts = option.name.split(" / ");
-    const tier = parts.at(-1).match(/^(\d+)개\s*~\s*(\d+)개$/);
-    const infinite = parts.at(-1).match(/^(\d+)개 이상$/);
+    const tier = parts.at(-1).match(/^(\d+)개\s*[~-]\s*(\d+)개$/);
+    const infinite = parts.at(-1).match(/^(\d+)개\s*이상$/);
     return (tier || infinite) && Number.isSafeInteger(quantity) && quantity >= Number((tier || infinite)[1]) && (!tier || quantity <= Number(tier[2])) &&
       parts.slice(0, -1).join(" / ") === wanted;
   });
