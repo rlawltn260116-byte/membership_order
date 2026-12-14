@@ -100,8 +100,8 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
       <button type="button" onClick={onOpenQueue} disabled={!onOpenQueue} className="w-full rounded-2xl border border-[#d5dae1] bg-white px-4 py-3 text-left text-sm font-bold text-slate-800 hover:border-blue-300 disabled:cursor-default">센터 발주 대기열 열기<span className="block text-xs font-normal text-slate-600">대기 중인 센터 상품 {waiting}건 · 업로드·회차 확인</span></button>
     </section>;
   }
-  return <section aria-label="센터 발주 대기열" className="space-y-5">
-    <div className="rounded-2xl border bg-white p-5">
+  return <section aria-label="센터 발주 대기열" className="space-y-4">
+    <div className="rounded-2xl border bg-white p-4">
       <h2 className="text-lg font-semibold">센터 발주 대기열</h2>
       <p className="my-3 text-sm text-slate-600">전날 센터 발주서를 다음 날 아침 한 번 올립니다. 발주처별 오늘 첫 제조사 작업에 자동으로 합칩니다. 이로움·안앤락은 품목이 속한 회차의 첫 작업에 합치며 회차 확인 필요 상품은 자동 포함하지 않습니다. 기준일: {koreaDay(now)} (한국시간)</p>
       <p className="my-3 text-sm text-slate-600">검증 완료된 상품만 작업에 포함합니다. 검증 보류 상품은 사유를 확인하고 같은 파일명·날짜·시트·행의 수정본을 다시 올리거나 아래에서 제외해 주세요.</p>
@@ -120,9 +120,9 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
         <div className="max-h-64 overflow-auto"><table className="w-full text-left text-sm"><thead><tr>{['원본 행', '발주처', '품명', '수량', '수취인', '검증'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{upload.rows.map(row => <tr key={row.lineNo}><td className="p-2">{row.sourceLineNo}</td><td>{row.supplier || '부품 주문(발주처 미정)'}</td><td>{row.productName}</td><td>{row.quantity}</td><td>{row.recipientName || '미확정'}</td><td>{row.reason ? String(row.reason) : '검증 완료'}</td></tr>)}</tbody></table></div></>}
     </article>)}
     {uploads.length ? <Button disabled={busy || uploads.some(file => file.error || !file.rows.length)} onClick={() => void save()}>센터 대기열에 저장</Button> : null}
-    {!groups.length ? <p className="rounded-2xl border bg-white p-5 text-sm">센터 발주 대기열이 비어 있습니다.</p> : null}
+    {!groups.length ? <p className="rounded-2xl border bg-white p-4 text-sm">센터 발주 대기열이 비어 있습니다.</p> : null}
     {groups.map(group => <article key={group.key} className="overflow-hidden rounded-2xl border bg-white">
-      <div className="p-5"><h3 className="font-semibold">{group.supplier}</h3><p className="mt-2 text-sm">오늘 <span className="text-[15px] font-bold tabular-nums">{group.deadline.label}</span> (한국시간)</p>
+      <div className="p-4"><h3 className="font-semibold">{group.supplier}</h3><p className="mt-2 text-sm">오늘 <span className="text-[15px] font-bold tabular-nums">{group.deadline.label}</span> (한국시간)</p>
         {group.alert ? <div role="alert" className="mt-3 rounded-lg bg-amber-50 p-3"><strong>센터 상품 미발주</strong><p className="my-2 text-sm">해당 회차의 업체 발주마감 30분 전입니다. 오늘 해당 회차의 제조사 발주서가 없고 대기 중인 센터 상품이 있습니다. 검증 보류 행은 수정본을 올려 주세요.</p><Button disabled={busy || !group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY')} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button></div> : null}
         {!group.alert && group.deadline.channel && group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY') ? <Button className="mt-3" variant="outline" disabled={busy} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button> : null}
       </div>

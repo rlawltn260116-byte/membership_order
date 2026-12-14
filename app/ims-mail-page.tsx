@@ -59,7 +59,7 @@ export default function ImsMailPage() {
     } catch(error) {setNotice((error as Error).message);setResults(p=>({...p,[draft.id!]:"발송 기록 확인 필요 · 자동 재시도 중단"}));}
     finally {setBusy(false);}
   }
-  return <section className="space-y-4 rounded-2xl border border-[#d5dae1] bg-white p-5" aria-label="IMS 업체별 메일">
+  return <section className="space-y-3 rounded-2xl border border-[#d5dae1] bg-white p-4" aria-label="IMS 업체별 메일">
     <h2 className="text-xl font-bold">IMS 업체별 메일 초안</h2>
     <p className="text-sm text-slate-600">여러 원본 발주서를 한 번에 올리세요. 업로드는 초안만 만듭니다. 실제 업체 발송은 꺼져 있으며 본인 회사 허용 주소로만 시험할 수 있습니다.</p>
     <p className="text-sm text-slate-600">기존 B2B몰·ERP·카톡 업체도 메일 초안을 미리 볼 수 있습니다. 이 화면의 시험으로 기존 발주 수단이 변경되지는 않습니다.</p>
@@ -69,17 +69,17 @@ export default function ImsMailPage() {
     }} />
     <Button variant="outline" disabled={busy} onClick={async()=>{try{setHistory(await request<History[]>("/history"));}catch(e){setNotice((e as Error).message);}}}>발송 기록 조회</Button>
     <p role="status" className="text-sm text-blue-800">{notice}</p>
-    {drafts.map((d,index)=><article className="space-y-3 rounded-xl border p-4" key={d.id || `${d.filename}-${index}`}>
+    {drafts.map((d,index)=><article className="space-y-2 rounded-xl border p-3" key={d.id || `${d.filename}-${index}`}>
       <h3 className="break-all font-semibold">{d.filename}</h3>
       {d.error ? <p className="text-red-700">보류: {d.error}</p> : <>
         <p className="text-sm">{d.vendor} {d.round} · {d.date} · {d.rowCount ?? "미선택"}행 · {d.provider} · 기존 수단: {d.method}</p>
         <ul className="text-xs text-slate-600">{d.sheets?.map(s=><li key={s.name}>{s.name} · {s.state === "visible" ? "보임" : "숨김"} · {s.rows}행 · {s.headers.join(", ") || "별도 양식"}</li>)}</ul>
-        {d.needsSheet ? <label className="block text-sm">처리 시트를 선택하세요<select aria-label={`${d.filename} 처리 시트`} className="ml-2 border p-2" defaultValue="" disabled={busy} onChange={e=>{
+        {d.needsSheet ? <label className="block text-sm">처리 시트를 선택하세요<select aria-label={`${d.filename} 처리 시트`} className="mt-1 block rounded border px-2 py-1.5" defaultValue="" disabled={busy} onChange={e=>{
           const file=originals.current.get(d.filename); if(file && e.target.value) void upload([file],e.target.value);
         }}><option value="">선택 필요</option>{d.sheets?.filter(s=>s.state === "visible").map(s=><option key={s.name}>{s.name}</option>)}</select></label> : <>
           <p className="text-sm">업체 수신자: {d.to || "로컬 설정 필요"} · 시험 수신자: {d.testTo || "로컬 설정 필요"}</p>
           {d.warning ? <p className="text-sm text-amber-800">{d.warning}</p> : null}
-          <p className="text-sm font-medium">{d.subject}</p><pre className="whitespace-pre-wrap text-sm">{d.body}</pre>
+          <p className="text-sm font-medium">{d.subject}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm leading-5">{d.body}</pre>
           <p className="text-xs text-slate-600">첨부: 업로드한 원본 전체(숨김 시트 포함) · 선택한 시트: {d.selectedSheet}</p>
           <label className="block text-sm"><input type="checkbox" disabled={busy || !!results[d.id!]} checked={reviewed[d.id!] || false} onChange={e=>setReviewed(p=>({...p,[d.id!]:e.target.checked}))} /> 수신자·제목·본문·전체 원본 첨부를 검토했습니다.</label>
           <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || !reviewed[d.id!] || !!results[d.id!]} onClick={()=>void send(d,"dry-run")}>검토 후 모의 발송</Button>

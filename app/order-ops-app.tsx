@@ -806,17 +806,17 @@ function KanbanCard({ job, now, onOpenJob, onOpenRuns }: { job: Job; now: Date; 
   const slow = isSlowPreparing(job, now);
   return (
     <article className={`rounded-2xl border bg-white shadow-sm transition hover:shadow-md ${problem ? "border-red-300" : "border-[#d5dae1]"}`}>
-      <button type="button" aria-label={`${job.filename} 상세 열기`} onClick={() => onOpenJob(job.id)} className="block w-full rounded-2xl p-4 text-left">
+      <button type="button" aria-label={`${job.filename} 상세 열기`} onClick={() => onOpenJob(job.id)} className="block w-full rounded-2xl p-3 text-left">
         <span className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600">{job.sourceSystem || "미지정"} · {jobChannelGroup(job)}</span>
           <ArrowRight className="h-4 w-4 text-slate-600" />
         </span>
         <span className="mt-2 line-clamp-2 block break-all text-sm font-bold leading-6 text-slate-900">{job.filename}</span>
-        <span className="mt-3 flex items-center justify-between gap-2">
+        <span className="mt-2 flex items-center justify-between gap-2">
           <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${tone.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} />{statusLabel(job.status)}</span>
           <span className="text-lg font-black tracking-tight text-slate-900">{job.totalRows}<span className="ml-0.5 text-xs font-semibold text-slate-600">건</span></span>
         </span>
-        <span className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[15px] font-medium tabular-nums text-slate-600">
+        <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[15px] font-medium tabular-nums text-slate-600">
           {deadline ? <span className="font-semibold text-slate-800">마감 {deadline}</span> : <span>마감 미정</span>}
           <span>{formatDateTime(job.updatedAt)}</span>
         </span>
@@ -839,7 +839,7 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
   const now = new Date();
   const grouped = groupJobsByStage(jobs, channelFilter, now);
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <section aria-label="작업 단계 보드" className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -858,13 +858,13 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
             const problems = stage.id === "REVIEW" ? grouped.problems : [];
             const tone = STAGE_TONE[stage.id];
             return (
-              <section key={stage.id} aria-label={`${stage.label} 열`} className="min-h-[200px] rounded-3xl bg-[#e0e5ec] p-4 ring-1 ring-[#d5dae1]">
+              <section key={stage.id} aria-label={`${stage.label} 열`} className="min-h-[180px] rounded-3xl bg-[#e0e5ec] p-3 ring-1 ring-[#d5dae1]">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="flex items-center gap-2 text-base font-black"><span className={`h-2.5 w-2.5 rounded-full ${tone.dot}`} />{stage.label}</h3>
                   <span className="text-3xl font-black tracking-tight text-slate-900">{items.length + problems.length}</span>
                 </div>
-                <p className="mb-4 mt-1 text-xs text-slate-600">{stage.hint}</p>
-                <div className="space-y-3">
+                <p className="mb-3 mt-1 text-xs text-slate-600">{stage.hint}</p>
+                <div className="space-y-2">
                   {stage.id === "WAITING" ? <CenterOrderQueue compact jobs={jobs} onOpenJob={onOpenJob} onChanged={onJobsChanged ?? (async () => {})} onOpenQueue={onOpenCenterQueue} /> : null}
                   {problems.length ? (
                     <div role="alert" aria-label="보류·실패 작업" className="space-y-3 rounded-2xl bg-red-50 p-3 ring-1 ring-red-200">
@@ -881,7 +881,7 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
         </div>
       </section>
       <VendorBoardSection jobs={jobs} noOrders={noOrders ?? []} onSelect={onSelectVendor} onToggleNoOrder={onToggleNoOrder ?? (() => {})} />
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-white p-5 ring-1 ring-[#d5dae1]">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-white p-4 ring-1 ring-[#d5dae1]">
         <p className="text-sm text-slate-700">주문 완료 후, 검수한 명세서를 근거로 가상 입고와 출고를 한 쌍으로 등록합니다.</p>
         <Button variant="outline" onClick={onOpenInventory}>입출고 절차 보기<ArrowRight className="h-4 w-4" /></Button>
       </section>
@@ -917,8 +917,8 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
   const today = kstParts(now);
   const times = [...new Set(board.map((item) => item.entry.orderDeadline ?? "마감 미정"))];
   return (
-    <section aria-label="업체별 발주 현황" className="rounded-3xl bg-[#f7f8fa] p-4 sm:p-6 ring-1 ring-[#d5dae1]">
-      <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 lg:flex-row lg:items-end lg:justify-between">
+    <section aria-label="업체별 발주 현황" className="rounded-3xl bg-[#f7f8fa] p-3 sm:p-4 ring-1 ring-[#d5dae1]">
+      <div className="flex flex-col gap-3 border-b border-slate-100 pb-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h2 className="text-xl font-black tracking-tight">오늘 업체별 발주</h2>
           <p className="mt-1 text-sm text-slate-600">{today?.date} · 직배 시간표 순서 · 업체를 누르면 발주서를 올리고 발주 형태별 작업을 진행합니다.{today && [0, 6].includes(today.weekday) ? " 주말에는 시간표 발주가 없습니다." : ""}</p>
@@ -931,14 +931,14 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
           {summary.overdue ? <span className="rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-red-800">마감 지남 <b className="text-base font-black">{summary.overdue}</b></span> : null}
         </div>
       </div>
-      <div className="mt-4 space-y-4">
+      <div className="mt-3 space-y-3">
         {times.map((time) => (
-          <div key={time} className="grid gap-3 sm:grid-cols-[76px_minmax(0,1fr)]">
-            <p className="pt-3 text-xl font-bold tabular-nums text-slate-800">{time}</p>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <div key={time} className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)]">
+            <p className="pt-2 text-sm font-bold tabular-nums text-slate-800">{time}</p>
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
               {board.filter((item) => (item.entry.orderDeadline ?? "마감 미정") === time).map((item) => (
                 <div key={item.key} className={`relative rounded-2xl border shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${item.status === "DONE" ? "border-green-200 bg-green-50/70" : item.status === "IN_PROGRESS" ? "border-orange-200 bg-orange-50/60" : item.status === BOARD_STATUS.NO_ORDER ? "border-sky-200 bg-sky-50/70" : item.overdue ? "border-red-200 bg-red-50/40" : "border-[#d5dae1] bg-white"}`}>
-                <button type="button" aria-label={`${boardName(item.entry)} ${item.statusLabel}`} onClick={() => onSelect(item.key)} className="group w-full rounded-2xl p-3 pb-14 text-left">
+                <button type="button" aria-label={`${boardName(item.entry)} ${item.statusLabel}`} onClick={() => onSelect(item.key)} className="group w-full rounded-2xl p-2.5 pb-12 text-left">
                   <div className="flex items-start justify-between gap-2">
                     <span className="min-w-0"><span className="block break-keep text-sm font-bold">{boardName(item.entry)}</span>{item.entry.vendor !== item.entry.channel ? <span className="block text-[11px] text-slate-600">{item.entry.vendor}</span> : null}</span>
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${boardStatusClass(item.status)}`}>{item.statusLabel}</span>
@@ -947,7 +947,7 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
                   {item.jobs.length ? <p className="mt-1 text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 서버 처리·검토 중" : ""}</p> : null}
                   {item.overdue ? <p className="mt-1 text-[11px] font-semibold text-red-700">발주마감 지남</p> : null}
                 </button>
-                {!item.jobs.length ? <span className="absolute bottom-3 right-3 flex items-center gap-2"><span className="text-xs font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-7 w-7 items-center justify-center rounded-md border text-sm font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
+                {!item.jobs.length ? <span className="absolute bottom-2 right-2 flex items-center gap-2"><span className="text-xs font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-7 w-7 items-center justify-center rounded-md border text-sm font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
                 </div>
               ))}
             </div>
@@ -1602,7 +1602,7 @@ export default function OrderOpsApp() {
         <OrderChannelSidebar selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); }} />
         <div className="mt-6 border-t border-[#d5dae1] px-3 pt-4 text-xs leading-5 text-slate-600">아마란스 직접 연동<span className="block text-slate-600">연결 준비 중 · 현재 엑셀 접수 지원</span></div>
       </aside>
-      <div className="ops-content flex min-w-0 flex-col gap-6 p-4 sm:p-7 xl:p-9">
+      <div className="ops-content flex min-w-0 flex-col gap-4 p-3 sm:p-4 xl:p-5">
         <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3">
             <div>
@@ -1649,7 +1649,7 @@ export default function OrderOpsApp() {
         </header>
 
         <div>
-          <div className="min-w-0 space-y-5">
+          <div className="min-w-0 space-y-4">
             {viewMode !== "inventory" ? <section className="grid gap-3 md:grid-cols-4">
               <MetricCard icon={<FileSpreadsheet />} label="전체 주문" value={summary.total} />
               <MetricCard icon={<CheckCircle2 />} label="검증 완료" value={summary.ready} tone="ready" />
@@ -1678,7 +1678,7 @@ export default function OrderOpsApp() {
             }}
           />
         ) : viewMode === "orders" ? (
-          <section className="grid items-start gap-5 2xl:grid-cols-[minmax(0,1fr)_minmax(480px,0.9fr)]">
+          <section className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_minmax(420px,0.8fr)]">
             <aside className="min-w-0 overflow-hidden rounded-2xl border border-[#d5dae1] bg-white">
             <div className="border-b border-[#d5dae1] p-4">
               <div className="flex gap-4 border-b border-slate-100 pb-3">{[{id:"all",label:"전체 주문"},{id:"pending",label:"승인·실행 대기"},{id:"completed",label:"주문 완료"}].map((filter) => <button key={filter.id} onClick={() => setJobFilter(filter.id)} className={`pb-2 text-sm ${jobFilter === filter.id ? "border-b-2 border-blue-600 font-bold text-blue-700" : "text-slate-600"}`}>{filter.label}</button>)}</div>
@@ -2827,7 +2827,7 @@ function OrderRowCard({ row }: { row: OrderRow }) {
         </div>
         <Badge className={statusClass(row.status)}>{statusLabel(row.status)}</Badge>
       </div>
-      <dl className="mt-4 grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-3 border-t border-slate-100 pt-4 text-sm">
+      <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-2 border-t border-slate-100 pt-3 text-sm">
         <dt className="text-slate-600">원주문번호</dt>
         <dd className="break-all">{row.orderId || "-"}</dd>
         <dt className="text-slate-600">수량</dt>
@@ -2941,7 +2941,7 @@ function MetricCard({
     failed: "bg-rose-50 text-rose-700",
   };
   return (
-    <div className="rounded-2xl border border-[#d5dae1]/70 bg-white p-5">
+    <div className="rounded-2xl border border-[#d5dae1]/70 bg-white p-4">
       <div className="flex items-center justify-between">
         <span className="text-sm text-slate-600">{label}</span>
         <span className={`flex h-10 w-10 items-center justify-center rounded-xl [&>svg]:h-5 [&>svg]:w-5 ${colors[tone]}`}>{icon}</span>

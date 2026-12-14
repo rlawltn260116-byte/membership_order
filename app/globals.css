@@ -3,21 +3,21 @@
 @import "tw-animate-css";
 @import "../vendor/shadcn-tailwind-4.13.0.css";
 
-.ops-sidebar { width: 224px; position: fixed; inset: 0 auto 0 0; overflow-y: auto; padding: 24px 14px; background: #fff; border-right: 1px solid #e5e7eb; }
-.ops-content { margin-left: 224px; }
+.ops-sidebar { width: 208px; position: fixed; inset: 0 auto 0 0; overflow-y: auto; padding: 18px 12px; background: #fff; border-right: 1px solid #e5e7eb; }
+.ops-content { margin-left: 208px; max-width: 1840px; }
 @media (min-width: 1024px) {
   .ops-shell { position: relative; }
-  .ops-shell::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 224px; background: #fff; border-right: 1px solid #e5e7eb; }
+  .ops-shell::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 208px; background: #fff; border-right: 1px solid #e5e7eb; }
   .ops-sidebar { z-index: 1; }
 }
 .ops-shell { font-family: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
 .ops-shell table tr { border-color: #e5e7eb; }
 .ops-shell table th { font-size: 11px; color: #475569; background: #f8fafc; font-weight: 700; }
-.ops-shell table td { padding-top: 16px; padding-bottom: 16px; }
+.ops-shell table td { padding-top: 9px; padding-bottom: 9px; }
 .ops-shell button { cursor: pointer; }
 .ops-shell button:disabled { cursor: not-allowed; }
 @media (max-width: 1023px) {
-  .ops-sidebar { position: static; width: auto; max-height: none; padding: 16px; border-right: none; border-bottom: 1px solid #e5e7eb; }
+  .ops-sidebar { position: static; width: auto; max-height: none; padding: 12px; border-right: none; border-bottom: 1px solid #e5e7eb; }
   .ops-sidebar nav { display: flex; overflow-x: auto; gap: 4px; }
   .ops-sidebar nav button { width: auto; flex-shrink: 0; white-space: nowrap; }
   .ops-sidebar > aside, .ops-sidebar > div:last-child { display: none; }
