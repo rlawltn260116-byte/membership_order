@@ -152,6 +152,8 @@
 
 ## 변경 기록
 
+- 2026-12-14 [cardinalfish] 회사 Windows PC의 Firebase 실시간 상주 감시기·숨김 로그온 작업·중단 HOLD/UNKNOWN 복구와 모의 시험을 추가했다. 로컬 감시기를 전용 실행 복사본으로 설치·시작하고 GitHub 주문 워크플로를 비활성화했다. 지정된 10행 PREPARE에서 감지 0.24초·클레임 4.59초, 로그인 성공·금액 대조 5행 성공·옵션 합산 검사로 5행 HOLD·제출 0건을 확인했다. Chrome 장바구니를 새로고침해 상품 0개를 직접 확인했다. Node 156개·Python 161개와 워커 빌드 통과. 독립 검토의 복구 예외·시작 로그·실행 위치·재시작 지적을 보완하고 유휴 감시기 종료 후 15초 내 새 프로세스 정상 구독을 실측했다. Claude claude-opus-5-5/high 독립 재검토 통과. 옵션 불일치 수정과 Apps Script stop은 지휘자 후속이다. 커밋·푸시는 하지 않았다.
+
 - 2026-12-14 [cardinalfish] 운영 서버 준비가 `report.details.0.orderGroup` undefined로 Firebase 저장에 실패해 작업이 RUNNING에 멈췄다(12-08 다중 배송지 변경의 결함). `safeDetail`이 값 있는 필드만 남기고, 워커가 보고서 저장 전 undefined를 제거하도록 고쳤다. 회귀 시험 추가, Node 166·Python 통과. 멈춘 작업은 HOLD로 되돌려 다시 요청할 수 있게 했다.
 
 - 2026-12-08 [cardinalfish] 사용자 추가 지시 "주문 넣으면 안 돼"에 따라 저장소 변수 `ENABLE_B2B_HTTP_SUBMIT`을 false로 껐다. 서버 준비(장바구니·주문서 대조)는 계속 가능하고 실제 제출은 막힌다. 다시 켜려면 사용자가 명시적으로 실제 주문을 지시해야 한다.

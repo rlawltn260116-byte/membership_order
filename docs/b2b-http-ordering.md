@@ -697,3 +697,19 @@ BFSH10의 상품 번호는 `1000000025`다. 옵션 없는 기본 행·수량 1�
 recipientSource에 `비고 센터명` 또는 `파일명 센터명`을 기록하고 화면에 `센터 발주(수취인: 모의센터)`와 출처를 표시한다. 보필 20자 제한은 보완한 이름에도 적용한다. 앞선 수취인 생략 설명을 대체하며 주소 조각 등 다른 HOLD와 승인·중복·신규 배송지·메모 규칙은 유지한다.
 
 - 2026-11-16 [cardinalfish] 센터 발주의 주소 조각 꼬리에 센터·지사 단어가 있으면 앞 층·호수를 주소에 보존하고 남은 기관·지사명을 수취인으로 사용한다. 남은 값이 없거나 모호하면 비고 우선·파일명 대체 센터명을 사용하며 확정 불가·길이 초과는 HOLD한다. 일반 고객 주소 조각 HOLD 규칙은 유지한다.
+## 회사 Windows PC 상주 워커 운영 (2026-12-14)
+
+`worker/order-runner/local-daemon.mjs`가 Firebase 작업 변경을 실시간 구독하고 보필 `QUEUED`·`SUBMIT_QUEUED` 작업을 하나씩 기존 `dist/index.js`로 실행한다. Apps Script와 같은 업체·부품 제외·예약 준비 기준으로 선별한다. 승인·클레임·제출 원장·센터 예약은 기존 워커가 확인한다. 예약 준비를 쓰려면 별도로 `ENABLE_ORDER_PREPARATION_SCHEDULING=true`가 필요하다.
+
+비밀값은 저장소 밖 `%USERPROFILE%/.membership-order/worker.env`와 그 파일이 가리키는 서비스 계정 JSON에 둔다. `FIREBASE_SERVICE_ACCOUNT_FILE`은 환경 파일 기준 상대 경로 또는 절대 경로다. 감시기가 파일 내용을 자식의 `FIREBASE_SERVICE_ACCOUNT_JSON`으로 전달한다. Python은 이 PC에 준비된 Codex 런타임 Python을 사용한다. 현재 제출 스위치는 false이고 최종 승인 키가 없으므로 준비만 허용한다. 비밀값을 명령줄에 넣지 않는다.
+
+설치: `npm --prefix worker/order-runner run build` 후 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/install-local-daemon.ps1`을 실행한다. 작업 이름은 `MembershipOrderLocalDaemon`이다. 검증한 실행 파일·빌드·의존성을 `%USERPROFILE%/.membership-order/runner/설치시각-고유번호`에 복사하고 그 복사본으로 운영한다. 이후 개발 폴더의 수정·빌드는 운영 실행에 반영되지 않는다. 갱신은 새 요청을 멈추고 검증한 다음 다시 설치한다. 현재 사용자 로그온 시 숨김 PowerShell이 숨김 Node를 시작하고 감시기가 종료되면 실행기 반복문이 10초 뒤 다시 시작한다. 실행기 자체 실패는 스케줄러의 재시작 설정으로 보완한다. 재부팅 후 해당 사용자가 로그인해야 작동하며 PC가 꺼지거나 잠자면 즉시 처리는 불가능하다. 설치는 관리자 권한·계정 암호 저장을 요구하지 않는다.
+
+전환 순서: 기존 실행이 끝났는지 확인 → 로컬 감시기의 `DAEMON_READY`와 스케줄러 Running 확인 → `gh workflow disable order-worker.yml --repo rlawltn260116-byte/membership_order` → `gh api repos/rlawltn260116-byte/membership_order/actions/workflows/order-worker.yml --jq .state`가 `disabled_manually`인지 확인 → Apps Script 즉시실행기에서 `stop` 실행 → 준비 요청한다. GitHub 비활성화는 기존 실행을 취소하지 않으므로 전환 전에 진행 중인 실행도 확인한다. 복귀할 때에는 로컬 작업을 모두 종료하고 감시기를 제거한 뒤 GitHub 워크플로와 Apps Script를 다시 켠다.
+
+로그는 `%USERPROFILE%/.membership-order/logs/YYYY-MM-DD.jsonl`에 UTC 날짜별로 남는다. 시각·작업 ID·상태·소요시간만 기록하고 자식 표준출력·오류는 저장하지 않는다. 작업의 행별 결과와 사유는 기존 Firebase 보고서에서 확인한다. 로컬 상태 파일 `local-daemon-state.json`은 중복 요청 세대와 실행 토큰·자식 PID만 보관한다. `127.0.0.1:17463` 독점 소켓과 스케줄러 IgnoreNew가 감시기 중복 실행을 막는다.
+
+중단 복구: 실행 토큰이 일치하고 자식 프로세스 종료가 확인된 RUNNING만 기존 센터 상태 전이로 HOLD 처리한다. 센터 예약 불일치로 기존 상태 전이가 실패하면 예약과 원장을 보존한 채 작업만 HOLD로 바꾸고 보고서에 사유를 표시한다. 제출 실행은 UNKNOWN 표식과 기존 행 잠금·원장을 보존하며 자동 재시도하지 않는다. 중단된 준비도 장바구니가 남을 수 있으므로 감시기를 로컬 `blocked` 상태로 멈춘다. 로그의 `DAEMON_BLOCKED`, `DAEMON_START_UNCERTAIN`, `DAEMON_WAIT_CHILD`, `DAEMON_START_FAILED`로 시작 차단을 구분한다. 사람이 주문내역·장바구니·자식 프로세스 종료를 확인한 뒤 상태 파일의 `blocked`만 false로 바꾸면 실행기의 다음 재시작에서 반영된다. active에 PID가 없으면 시작 여부가 불확실하므로 자동 복구하지 않는다. PID가 살아 있거나 재사용됐다면 종료로 추정하지 않고 대기한다. 이 경우 프로세스와 작업 상태를 확인한 뒤 기록을 수동 정리한다. 관련 없는 RUNNING은 건드리지 않는다.
+
+제거: 새 요청을 멈추고 active 실행이 없음을 확인한 뒤 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/uninstall-local-daemon.ps1`을 실행한다. 비밀값·로그·상태 파일은 보존하며 실행 중 워커를 강제 종료하지 않는다.
+중지 스크립트만 단독 실행한 경우에는 중지 표식이 남으므로 재개는 설치 스크립트로 한다. `Start-ScheduledTask`만 실행하면 중지 표식 때문에 감시기가 시작되지 않는다.

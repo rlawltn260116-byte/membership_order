@@ -162,6 +162,8 @@ async function claimJob(jobId: string, canClaim: (job: OrderJob) => boolean = ()
     if (current.status === "QUEUED" && !preparationDue(current, new Date(), process.env.ENABLE_ORDER_PREPARATION_SCHEDULING === "true")) return;
     const executionMode: ExecutionMode = current.status === "SUBMIT_QUEUED" ? "SUBMIT" : "PREPARE";
     claimed = { ...current, id: jobId, status: "RUNNING", claimedFromStatus: current.status, executionMode };
+    delete (claimed as OrderJob & { localDaemonAttempt?: string }).localDaemonAttempt;
+    if (process.env.LOCAL_DAEMON_ATTEMPT) Object.assign(claimed, { localDaemonAttempt: process.env.LOCAL_DAEMON_ATTEMPT, workerId, localStartedAt: now() });
     root.jobs![jobId] = claimed;
     return root;
   }, undefined, false);

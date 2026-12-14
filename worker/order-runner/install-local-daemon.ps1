@@ -1,0 +1,33 @@
+param([string]$EnvFile = "$env:USERPROFILE/.membership-order/worker.env", [string]$TaskName = 'MembershipOrderLocalDaemon')
+$ErrorActionPreference = 'Stop'
+$node = (Get-Command node -ErrorAction Stop).Source
+$daemon = Join-Path $PSScriptRoot 'local-daemon.mjs'
+if (!(Test-Path -LiteralPath $EnvFile) -or !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'dist/index.js'))) { throw '환경 파일과 워커 빌드를 먼저 준비하세요.' }
+& (Join-Path $PSScriptRoot 'stop-local-daemon.ps1') -EnvFile $EnvFile -TaskName $TaskName
+$release = Join-Path (Split-Path -Parent $EnvFile) ('runner/' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -Path $release -ItemType Directory -Force | Out-Null
+# 추적된 실행 파일과 이번 감시기 파일만 복사한다. 비밀값·원본 작업 파일·개발 시험 자료는 제외한다.
+$tracked = git -C $PSScriptRoot ls-files --full-name
+if ($LASTEXITCODE -ne 0) { throw '저장소 파일 목록 확인 실패' }
+foreach ($path in $tracked) {
+  if (!$path.StartsWith('worker/order-runner/')) { continue }
+  $relative = $path.Substring('worker/order-runner/'.Length)
+  if ($relative -match '(^test|\.test\.|/__pycache__/)' -or $relative -notmatch '\.(mjs|py|json)$') { continue }
+  $target = Join-Path $release $relative
+  New-Item -Path (Split-Path -Parent $target) -ItemType Directory -Force | Out-Null
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $relative) -Destination $target
+}
+foreach ($name in @('local-daemon.mjs','run-local-daemon.ps1','stop-local-daemon.ps1','uninstall-local-daemon.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $release }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dist') -Destination $release -Recurse
+& robocopy (Join-Path $PSScriptRoot 'node_modules') (Join-Path $release 'node_modules') /E /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw '실행 의존성 복사 실패' }
+Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $EnvFile) 'local-daemon-stop') -ErrorAction SilentlyContinue
+$launcher = Join-Path $release 'run-local-daemon.ps1'
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`" -Node `"$node`" -EnvFile `"$EnvFile`"" -WorkingDirectory $release
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+Start-ScheduledTask -TaskName $TaskName
+Get-ScheduledTask -TaskName $TaskName | Select-Object TaskName, State
