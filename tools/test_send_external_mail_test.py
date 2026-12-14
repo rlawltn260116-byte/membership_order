@@ -16,6 +16,10 @@ class ExternalMailTests(unittest.TestCase):
     def test_default_and_explicit_send(self):
         self.assertTrue(mail.build_payload(self.env)['dryRun'])
         self.assertFalse(mail.build_payload(self.env, send=True)['dryRun'])
+        first = mail.build_payload(self.env, send=True)
+        second = mail.build_payload(self.env, send=True)
+        self.assertEqual(first['idempotencyKey'], second['idempotencyKey'])
+        self.assertRegex(first['contentKey'], r'^[a-f0-9]{64}$')
 
     def test_missing_and_multiple_recipients(self):
         for value in ('', 'a@example.invalid,b@example.invalid', 'a@example.invalid\nBcc: b@example.invalid'):

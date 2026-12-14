@@ -1,0 +1,194 @@
+import ExcelJS from 'exceljs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename } from 'node:fs/promises';
+import path from 'node:path';
+import schedule from '../../worker/order-runner/data/direct-delivery-schedule.json' with { type: 'json' };
+
+export const HEADERS = ['주문번호', '납품처', '납품처전화번호', '품명', '주문수량', '비고(내역)'];
+export const MAX_FILE_BYTES = 700_000;
+const hash = value => createHash('sha256').update(value).digest('hex');
+const fail = message => { throw new Error(message); };
+export function fileIdentity(filename) {
+  const m = /^(20\d{6})_직배\s*\(([^()]+?)\)(?:_(오전|오후))? 발주서\.xlsx$/.exec(filename || '');
+  if (!m) fail('IMS 파일 이름 형식을 확인하세요.');
+  const inside = /^(.*)_(오전|오후)$/.exec(m[2]);
+  if (inside && m[3]) fail('오전·오후 표기가 중복되었습니다.');
+  const date = `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6)}`;
+  if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date) fail('파일 날짜가 올바르지 않습니다.');
+  return {date, vendor: inside?.[1] || m[2], round: inside?.[2] || m[3] || ''};
+}
+function address(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(value)) fail('로컬 수신자 설정을 확인하세요.');
+  return value.toLowerCase();
+}
+export function mailProvider(vendor, config = {}) {
+  // 업체별 경로의 단일 연결 지점. 현재 사용자 결정은 모든 업체 Gmail이다.
+  const provider = config.routes?.[vendor] || 'gmail';
+  if(provider !== 'gmail') fail('현재는 Gmail 경로만 지원합니다.');
+  return provider;
+}
+export async function inspectFile(filename, base64, selectedSheet) {
+  const identity = fileIdentity(filename);
+  if (typeof base64 !== 'string' || !base64.length || base64.length > Math.ceil(MAX_FILE_BYTES/3)*4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) fail('첨부 크기 또는 형식이 올바르지 않습니다.');
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length > MAX_FILE_BYTES) fail('파일은 700KB 이하여야 합니다.');
+  const book = new ExcelJS.Workbook();
+  try { await book.xlsx.load(bytes); } catch { fail('엑셀 파일을 읽을 수 없습니다.'); }
+  if(book.worksheets.length > 20 || book.worksheets.some(s=>s.rowCount > 10000 || s.columnCount > 100)) fail('시트·행·열 한도를 초과했습니다.');
+  const sheets = book.worksheets.map(s => ({name:s.name, state:s.state || 'visible', rows:s.actualRowCount,
+    headers: HEADERS.filter(h => s.getRows(1, Math.min(s.rowCount, 10))?.some(r => r.values.includes(h)))}));
+  const visible = book.worksheets.filter(s => s.state === 'visible');
+  if (!visible.length) fail('보이는 시트가 없습니다.');
+  if (!selectedSheet && visible.length > 1) return {filename, ...identity, sheets, needsSheet:true};
+  const sheet = selectedSheet ? visible.find(s=>s.name === selectedSheet) : visible[0];
+  if (!sheet) fail('선택한 시트가 없거나 숨김 상태입니다.');
+  // 원본 전체를 첨부하므로 다른 시트도 검토자가 확인할 수 있도록 목록을 보존한다.
+  let headerRow = 0;
+  sheet.eachRow((row, n) => {
+    const values = Array.from({length:sheet.columnCount},(_,i)=>row.getCell(i+1).text.trim());
+    if (values.filter(Boolean).join('|') === HEADERS.join('|')) {
+      if (headerRow) fail('머리글이 여러 개입니다. 별도 양식을 확인하세요.');
+      headerRow = n;
+    }
+  });
+  if (!headerRow) fail('확인되지 않은 열 구성입니다. 공통 IMS 6열 양식만 지원합니다.');
+  const matrix = [];
+  const indexes = HEADERS.map(h => {
+    for(let i=1;i<=sheet.columnCount;i++) if(sheet.getRow(headerRow).getCell(i).text.trim() === h) return i;
+  });
+  sheet.eachRow((row,n) => {
+    if(n <= headerRow) return;
+    const values = indexes.map(i=>row.getCell(i).text.trim());
+    if (!values.some(Boolean)) return;
+    if (!values[3] || !values[4] || !Number.isFinite(Number(values[4])) || Number(values[4]) <= 0) fail(`${n}행의 품명·수량이 비어 있거나 주문 외 행이 있습니다. 원본 확인이 필요합니다.`);
+    if(indexes.some(i => row.getCell(i).type === ExcelJS.ValueType.Formula)) fail('수식이 있는 주문 행은 별도 확인이 필요합니다.');
+    matrix.push(values);
+  });
+  if (!matrix.length) fail('발주 행이 없습니다.');
+  // 스타일·압축·파일명 변경으로 중복 검사를 우회하지 못하도록 전체 시트 셀 내용을 함께 해시한다.
+  const content = book.worksheets.map(s => {
+    const rows = []; s.eachRow(r => rows.push(Array.from({length:s.columnCount},(_,i)=>r.getCell(i+1).text.trim())));
+    return rows;
+  });
+  return {filename, ...identity, sheets, selectedSheet:sheet.name, rowCount:matrix.length,
+    rawHash:hash(bytes), contentHash:hash(JSON.stringify(content)), base64};
+}
+
+export class MailService {
+  constructor({config, ledgerDir, transport}) {
+    this.config = config; this.ledgerDir = ledgerDir; this.transport = transport;
+    this.drafts = new Map();
+  }
+  async upload(files) {
+    if(!Array.isArray(files) || !files.length || files.length > 20) fail('한 번에 1~20개 파일을 올리세요.');
+    const results = [];
+    for (const file of files) {
+      try {
+        const parsed = await inspectFile(file.filename, file.base64, file.selectedSheet);
+        if(parsed.needsSheet) {results.push(parsed); continue;}
+        const provider = mailProvider(parsed.vendor, this.config);
+        const recipient = this.config.vendors?.[parsed.vendor];
+        const to = recipient ? address(recipient) : '';
+        const testTo = this.config.testRecipient ? address(this.config.testRecipient) : '';
+        const id = randomUUID();
+        const draft = {...parsed, id, provider, to, testTo,
+          subject:`[직배 발주] ${parsed.date} ${parsed.vendor}${parsed.round ? ` ${parsed.round}` : ''}`,
+          body:`안녕하세요.\n\n${parsed.date} ${parsed.vendor}${parsed.round ? ` ${parsed.round}` : ''} 직배 발주서를 첨부합니다.\n첨부 원본의 주문 ${parsed.rowCount}행을 확인 부탁드립니다.\n\n감사합니다.`,
+          warning: !to ? '업체 수신자 미설정' : '',
+          method: schedule.schedule.find(s=>s.vendor === (parsed.vendor === 'THKC' ? 'THK' : parsed.vendor))?.method || '시간표 미확인',
+          status:'DRAFT'};
+        this.drafts.set(id,draft);
+        // 오래 열린 서버에 개인정보가 무한히 누적되지 않도록 현재 초안만 제한한다.
+        while(this.drafts.size > 100) this.drafts.delete(this.drafts.keys().next().value);
+        results.push(this.publicDraft(draft));
+      } catch(error) { results.push({filename:file.filename, error:error.message}); }
+    }
+    for(const result of results) {
+      if(result.id && results.filter(r=>r.date === result.date && r.vendor === result.vendor).length > 1) {
+        result.warning = [result.warning, '같은 원본 날짜·업체의 파일이 여러 개입니다. 수정본·추가본 여부를 확인하세요.'].filter(Boolean).join(' · ');
+      }
+    }
+    return results;
+  }
+  publicDraft(draft) {
+    const {base64, rawHash, contentHash, ...safe} = draft;
+    void base64; void rawHash; void contentHash;
+    return safe;
+  }
+  async history() {
+    try {
+      const rows = JSON.parse(await readFile(path.join(this.ledgerDir, 'ledger.json'), 'utf8'));
+      if(!Array.isArray(rows)) fail('발송 기록이 손상되었습니다.');
+      return rows;
+    } catch(e) { if(e.code === 'ENOENT') return []; throw e; }
+  }
+  async saveLedger(rows) {
+    const tmp = path.join(this.ledgerDir, 'ledger.tmp');
+    const handle = await open(tmp,'w',0o600);
+    try {await handle.writeFile(JSON.stringify(rows,null,2)); await handle.sync();} finally {await handle.close();}
+    await rename(tmp,path.join(this.ledgerDir,'ledger.json'));
+  }
+  async send(id, {reviewed, mode} = {}) {
+    const draft = this.drafts.get(id);
+    if(!draft) fail('초안이 만료되었습니다. 다시 업로드하세요.');
+    if(reviewed !== true || !['dry-run','test'].includes(mode)) fail('검토 확인과 시험 모드를 선택하세요. 실제 업체 발송은 금지되어 있습니다.');
+    const testTo = this.config.testRecipient ? address(this.config.testRecipient) : '';
+    if(!testTo) fail('본인 회사 시험 주소를 로컬 설정에 등록하세요.');
+    if (mode === 'test' && this.config.enableTestSend !== true) fail('시험 발송 스위치가 꺼져 있습니다.');
+    if(mode === 'test') this.transport.preflight?.();
+    await mkdir(this.ledgerDir,{recursive:true});
+    let lock;
+    try {lock = await open(path.join(this.ledgerDir,'send.lock'),'wx',0o600);} catch {fail('발송 잠금이 있습니다. 기록을 확인하세요. 자동 재시도하지 않습니다.');}
+    try {
+      const rows = await this.history();
+      // 수신자·업체명·날짜가 변경되어도 같은 첨부의 재전송을 막는다. 드라이런은 실제 시험 발송을 막지 않는다.
+      if(rows.some(r => (r.rawHash === draft.rawHash || r.contentHash === draft.contentHash) && r.mode === mode)) fail('같은 파일 또는 내용의 기록이 있습니다. 중복·불명 기록은 자동 재시도하지 않습니다.');
+      const entry = {id:randomUUID(), rawHash:draft.rawHash, contentHash:draft.contentHash,
+        mode, provider:draft.provider, status:'IN_FLIGHT', at:new Date().toISOString()};
+      rows.push(entry); await this.saveLedger(rows);
+      let status;
+      try {
+        status = await this.transport({...draft, to:testTo, subject:`[시험] ${draft.subject}`},mode);
+        if(!['DRY_RUN','ACCEPTED'].includes(status)) status='UNKNOWN';
+      } catch {status='UNKNOWN';}
+      entry.status=status; entry.finishedAt=new Date().toISOString();
+      await this.saveLedger(rows);
+      draft.status=status;
+      return {id:entry.id,status,mode};
+    } finally {await lock.close(); await import('node:fs/promises').then(fs=>fs.unlink(path.join(this.ledgerDir,'send.lock')));}
+  }
+}
+
+function gmailUrl(config) {
+  let url;
+  try {url=new URL(config.gmail?.url);} catch {fail('Gmail 웹앱 설정을 확인하세요.');}
+  if(url.protocol !== 'https:' || url.host !== 'script.google.com' || url.username || url.password || url.search || url.hash || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.pathname) || typeof config.gmail.token !== 'string' || config.gmail.token.length < 32) fail('Gmail 웹앱 설정을 확인하세요.');
+  return url;
+}
+export function createTransport(config, fetchImpl = fetch) {
+  const transport = async (draft,mode) => {
+    if(mode === 'dry-run') return 'DRY_RUN';
+    // 이 함수에도 별도 잠금을 두어 호출자가 실수해도 업체 주소로 전송할 수 없다.
+    if(config.enableTestSend !== true || address(draft.to) !== address(config.testRecipient)) fail('시험 주소만 허용됩니다.');
+    if(draft.provider === 'gmail') {
+      const url = gmailUrl(config);
+      const signal=AbortSignal.timeout(30000);
+      let response = await fetchImpl(url, {method:'POST', redirect:'manual', signal, body:JSON.stringify({
+        token:config.gmail.token,to:draft.to,subject:draft.subject,body:draft.body,dryRun:false,
+        idempotencyKey:draft.rawHash, contentKey:draft.contentHash,
+        attachments:[{filename:draft.filename,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',base64:draft.base64}]
+      })});
+      if([301,302,303].includes(response.status)) {
+        const target=new URL(response.headers.get('location'),url);
+        if(target.protocol !== 'https:' || target.host !== 'script.googleusercontent.com' || target.username || target.password) fail('Gmail 응답 경로를 확인하세요.');
+        // 결과 조회는 GET만 허용하며 비밀 토큰이 든 본문을 다시 보내지 않는다.
+        response=await fetchImpl(target,{method:'GET',redirect:'error',signal});
+      } else if(response.status >= 300 && response.status < 400) fail('Gmail 요청 재전송은 금지됩니다.');
+      const result = await response.json();
+      return response.ok && result.ok === true && result.sent === true ? 'ACCEPTED' : 'UNKNOWN';
+    }
+    fail('현재는 Gmail 경로만 지원합니다.');
+  };
+  transport.preflight=()=>{gmailUrl(config);};
+  return transport;
+}

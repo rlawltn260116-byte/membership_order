@@ -2,6 +2,7 @@
 import argparse
 import base64
 import json
+import hashlib
 import mimetypes
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ RESULT_CODES = frozenset({
     'INVALID_JSON', 'UNAUTHORIZED', 'ALLOWLIST_REQUIRED', 'INVALID_RECIPIENT',
     'RECIPIENT_NOT_ALLOWED', 'INVALID_DRY_RUN', 'INVALID_SUBJECT', 'INVALID_BODY',
     'INVALID_ATTACHMENT', 'MESSAGE_TOO_LARGE', 'BUSY', 'SEND_DISABLED', 'QUOTA_EXCEEDED',
+    'IDEMPOTENCY_REQUIRED', 'DUPLICATE_OR_UNKNOWN',
 })
 
 
@@ -36,6 +38,10 @@ def build_payload(environ, *, send=False, attachments=()):
     payload = {'token': token, 'to': recipient, 'subject': '[시험] 외부메일 연결 확인',
                'body': '본인 회사 주소로 보내는 외부메일 연결 시험입니다. 실제 발주가 아닙니다.',
                'dryRun': not send, 'attachments': files}
+    # 같은 시험 본문·첨부는 재실행해도 같은 키다. 토큰·수신자 변경으로 재발송하지 않는다.
+    key = hashlib.sha256(json.dumps([payload['subject'], payload['body'],
+                                    [f['base64'] for f in files]], sort_keys=True).encode()).hexdigest()
+    payload.update(idempotencyKey=key, contentKey=key)
     if len(files) > 10 or len(json.dumps(payload).encode('utf-8')) > 2 * 1024 * 1024:
         raise ValueError('시험 요청 크기 또는 첨부 수 제한을 초과했습니다.')
     return payload

@@ -74,6 +74,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob } from "@/lib/firebase-order-ops";
 import InventoryRegistrationPage from "./inventory-registration-page";
 import CenterOrderQueue from "./center-order-queue";
+import ImsMailPage from "./ims-mail-page";
 
 type OrderRow = {
   centerQueueId?: string;
@@ -211,6 +212,7 @@ type CalendarDay = {
 };
 
 type PageMode =
+  | "ims-mail"
   | "center-queue"
   | "overview"
   | "orders"
@@ -259,6 +261,7 @@ const appSections: {
   description: string;
   icon: React.ReactNode;
 }[] = [
+  { id: "ims-mail", label: "IMS 메일 발주", description: "업체별 초안 검토와 시험 발송", icon: <Mail className="h-4 w-4" /> },
   { id: "overview", label: "통합 현황", description: "전체 주문 흐름", icon: <BarChart3 className="h-4 w-4" /> },
   { id: "orders", label: "주문 접수", description: "파일 업로드와 검증", icon: <ListChecks className="h-4 w-4" /> },
   { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 자동 합치기", icon: <Building2 className="h-4 w-4" /> },
@@ -1656,6 +1659,8 @@ export default function OrderOpsApp() {
 
         {viewMode === "overview" ? (
           <OverviewPage jobs={jobs} noOrders={vendorNoOrders} onOpenJob={(id) => { setViewMode("orders"); void openJob(id); }} onOpenInventory={() => setViewMode("inventory")} onSelectVendor={(key) => { setVendorNotice(""); setVendorDialogKey(key); }} onToggleNoOrder={(item) => { if (item.status === BOARD_STATUS.NO_ORDER) void undoVendorNoOrder(item); else void markVendorNoOrder(item); }} onOpenRuns={() => setViewMode("runs")} onOpenCenterQueue={() => setViewMode("center-queue")} onJobsChanged={() => loadJobs(true)} />
+        ) : viewMode === "ims-mail" ? (
+          <ImsMailPage />
         ) : viewMode === "center-queue" ? (
           <CenterOrderQueue jobs={jobs} onOpenJob={id => { setViewMode("orders"); void openJob(id); }} onChanged={() => loadJobs(true)} />
         ) : viewMode === "inventory" ? (
