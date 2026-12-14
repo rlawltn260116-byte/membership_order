@@ -258,7 +258,13 @@ def safe_failure(error, stage):
     # 예외 원문은 HTML·고객정보를 포함할 수 있어 고정 코드만 공개한다.
     kind = 'StopSignalError' if isinstance(error, StopSignalError) else 'LoginError' if isinstance(error, LoginError) else 'InternalError'
     code = 'EMPTY_CART_UNVERIFIED' if isinstance(error, LoginError) and str(error) == '빈 장바구니 미확인: 변경 없이 중단' else kind
-    return f'HTTP 준비 중단 [{stage}:{code}]. 자동 재시도 없이 장바구니 확인이 필요합니다.'
+    # LoginError 문구는 모두 코드에 고정된 문장이라(동적 값 없음) 운영 진단용으로 덧붙인다.
+    detail = ''
+    if isinstance(error, LoginError) and code == 'LoginError':
+        message = str(error)
+        if message and len(message) <= 60 and not any(ch.isdigit() for ch in message) and '@' not in message:
+            detail = f' ({message})'
+    return f'HTTP 준비 중단 [{stage}:{code}]{detail}. 자동 재시도 없이 장바구니 확인이 필요합니다.'
 
 
 def workbook_problem(group):
