@@ -77,6 +77,35 @@ const row = (changes = {}) => ({ lineNo: 1, sourceSheet: "발주", sourceSystem:
   recipientName: "시험", recipientPhone: "010-0000-0000", zipcode: "04524", address: "시험로 1", addressDetail: "1층", memo: "", status: "READY", ...changes });
 const job = (rows = [row()]) => ({ id: "시험작업", filename: "20261006_직배 발주서.xlsx", selectedSheet: "발주",
   sourceWorkbook: { filename: "20261006_직배 발주서.xlsx", sheets: [{ name: "발주", state: "visible" }] }, sourceSystem: "이로움", executionMode: "PREPARE", rows });
+
+test("보필 수량 구간은 같은 배송지 상품·색상 합산으로 정하고 원본 해시는 보존한다", () => {
+  const walker = (lineNo, quantity, changes = {}) => row({ sourceSystem: "보필", productName: "성인용보행기 장수(sk-120)",
+    option: "1개 ~ 2개", lineNo, quantity, ...changes });
+  const input = [walker(1, 1), walker(2, 2), walker(3, 1, { address: "시험로 2" })];
+  const individual = input.map(r => planOrders(job([r])).rows[0].sourceKey);
+  const plan = planOrders(job(input));
+  assert.equal(plan.groups.length, 2);
+  assert.deepEqual(plan.rows.map(r => r.mapping.optionId), ["3843", "3843", "792"]);
+  assert.deepEqual(plan.rows.map(r => r.sourceKey), individual);
+  assert.equal(mapProduct("bofeel", walker(1, 5)).optionId, "3843");
+  const colors = planOrders(job([1, 2, 3].map(lineNo => row({ sourceSystem: "보필", productName: "BOFEEL11",
+    option: lineNo === 3 ? "파스텔핑크" : "파스텔블루", lineNo, quantity: 2 }))));
+  assert.deepEqual(colors.rows.map(r => r.mapping.optionName), ["파스텔블루 / 3개 ~ 4개", "파스텔블루 / 3개 ~ 4개", "파스텔핑크 / 1개 ~ 2개"]);
+});
+
+test("합산 구간 연결이 없으면 해당 배송지 전체를 보류한다", () => {
+  const item = catalog.bofeel.find(item => item.model === "장수(sk-120)");
+  const original = item.options;
+  try {
+    item.options = original.filter(option => option.name === "1개 ~ 2개");
+    const plan = planOrders(job([1, 2, 3].map(lineNo => row({ sourceSystem: "보필", lineNo,
+      productName: lineNo === 3 ? "BFSH10" : "장수(sk-120)", quantity: 2 }))));
+    assert.equal(plan.groups.length, 0);
+    assert(plan.rows.every(row => row.status === "HOLD"));
+    assert.match(plan.rows[0].reason, /합산 수량 4개/);
+    assert.match(plan.rows[2].reason, /같은 배송지/);
+  } finally { item.options = original; }
+});
 function approved() {
   const env = { ENABLE_B2B_HTTP_SUBMIT: "true", B2B_HTTP_SUBMIT_VENDORS: "bofeel", FINAL_SUBMISSION_APPROVAL_KEY: "모의시험승인코드12345" };
   const value = { ...job([row({ sourceSystem: "보필", productName: "BFSH10" })]), sourceSystem: "보필", executionMode: "SUBMIT", claimedFromStatus: "SUBMIT_QUEUED", dashboardReview: {

@@ -10,6 +10,18 @@ import { resolveBofeelPostcode } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
 const norm = (v) => String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+const tierPattern = /^(\d+)개\s*(?:[~-]\s*(\d+)개|이상)$/;
+const optionChoice = name => {
+  const parts = name.split(" / ");
+  return tierPattern.test(parts.at(-1)) ? parts.slice(0, -1).join(" / ") : name;
+};
+function quantityOption(item, choice, quantity) {
+  return item.options.filter(option => {
+    const tier = option.name.split(" / ").at(-1).match(tierPattern);
+    return tier && optionChoice(option.name) === choice && Number.isSafeInteger(quantity) &&
+      quantity >= Number(tier[1]) && (!tier[2] || quantity <= Number(tier[2]));
+  });
+}
 const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운: "파스텔브라운" }, BOFEEL11: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, BOFEEL9: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, "동행(sk-130)": { 그린체크: "체크그린" } } };
 export function vendorFor(value) {
   return ({ 이로움: "eroum", THK: "eroum", THKC: "eroum", eroum: "eroum", 보필: "bofeel", bofeel: "bofeel" })[norm(value)] ?? null;
@@ -56,6 +68,7 @@ export function mapProduct(vendor, row) {
   if (explicit && suffix && explicit !== suffix) return { status: "HOLD", reason: "품명의 옵션과 별도 옵션 열이 다릅니다." };
   let wanted = explicit || suffix;
   wanted = optionAliases[vendor]?.[item.model]?.[wanted] ?? wanted;
+  if (vendor === "bofeel") wanted = optionChoice(wanted);
   // 수량 구간은 수량으로 계산하지만 색상 등 사람이 고르는 옵션은 채우지 않는다.
   // 사이트 구간 표기는 `1개 ~ 2개`·`1개-2개`(BOFEEL10)·`100개이상`(공백 없음)이 섞여 있다(12-08 조회).
   const quantityTier = /^\d+개\s*(?:[~-]\s*\d+개|이상)$/;
@@ -66,7 +79,7 @@ export function mapProduct(vendor, row) {
   }
   const quantity = Number(row.quantity ?? row["주문수량"]);
   const options = item.options.filter((option) => {
-    if (option.name === wanted) return true;
+    if (option.name === wanted && !quantityTier.test(option.name.split(" / ").at(-1))) return true;
     const parts = option.name.split(" / ");
     const tier = parts.at(-1).match(/^(\d+)개\s*[~-]\s*(\d+)개$/);
     const infinite = parts.at(-1).match(/^(\d+)개\s*이상$/);
@@ -170,6 +183,27 @@ export function planOrders(job) {
     if (row.partsOrder) continue;
     if (resolvedBySource.get(row.destinationSourceKey)?.size > 1) {
       row.status = "HOLD"; row.reason = "같은 원본 배송지의 우편번호·주소 확정 결과가 서로 다릅니다.";
+    }
+  }
+  // 같은 배송지·상품·색상은 하나의 장바구니 행이다. 행별 구간 대신 합산 수량으로 다시 선택한다.
+  // 원본 행 식별 해시는 유지하여 중복 방지 원장과의 연결을 바꾸지 않는다.
+  const tierGroups = new Map();
+  for (const row of rows.filter(row => row.vendor === "bofeel" && row.status === "READY")) {
+    if (!tierPattern.test(row.mapping.optionName.split(" / ").at(-1))) continue;
+    const key = JSON.stringify([destinationKey(row), row.mapping.productId, optionChoice(row.mapping.optionName)]);
+    if (!tierGroups.has(key)) tierGroups.set(key, []);
+    tierGroups.get(key).push(row);
+  }
+  for (const members of tierGroups.values()) {
+    const first = members[0].mapping;
+    const item = catalog.bofeel.find(item => item.goodsNo === first.productId && item.model === first.model);
+    const quantity = members.reduce((total, row) => total + row.quantity, 0);
+    const options = quantityOption(item, optionChoice(first.optionName), quantity);
+    for (const row of members) {
+      if (options.length !== 1) {
+        row.status = "HOLD";
+        row.reason = `배송지 묶음 합산 수량 ${quantity}개에 맞는 수량 구간 옵션이 연결표에 없거나 모호합니다.`;
+      } else row.mapping = { ...row.mapping, optionName: options[0].name, optionId: options[0].optionSno };
     }
   }
   const heldSources = new Set(rows.filter(row => !row.partsOrder && row.status !== "READY").map(row => row.destinationSourceKey));

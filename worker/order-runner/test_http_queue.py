@@ -80,6 +80,35 @@ class FakeBofeel:
 
 
 class QueueTests(unittest.TestCase):
+    def test_tier_mismatch_or_split_tiers_stop_before_cart_requests(self):
+        def walker(line, quantity, name, option_id):
+            value = row('bofeel', line=line, quantity=quantity)
+            value['mapping'] = dict(productId='1000000084', model='장수(sk-120)', optionName=name, optionId=option_id)
+            return value
+        for members in ([walker(1, 1, '1개 ~ 2개', '792'), walker(2, 2, '1개 ~ 2개', '792')],
+                        [walker(1, 1, '1개 ~ 2개', '792'), walker(2, 3, '3개 이상', '3843')]):
+            session = Mock()
+            with self.assertRaisesRegex(LoginError, '묶음 합산 수량'):
+                prepare_bofeel_group(session, group('bofeel', members))
+            session.get_cart.assert_not_called()
+            session._operation.assert_not_called()
+
+    def test_group_failure_marks_only_failed_group_and_skips_later_groups(self):
+        session = FakeBofeel()
+        ready = OrderDraft([], {'submission_ready': True})
+        ready.expected_fields = []
+        groups = [group('bofeel', [row('bofeel', line=n)]) for n in (1, 2, 3)]
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
+        with patch('http_queue.prepare_bofeel_group', side_effect=[ready, LoginError('모의 옵션 대조 실패')]) as prepare, patch('sys.stdout', io.StringIO()) as output:
+            run('bofeel', groups, env, session_factory=lambda vendor: session)
+        result = json.loads(output.getvalue())
+        self.assertEqual(prepare.call_count, 2)
+        self.assertEqual([d['status'] for d in result['details']], ['READY', 'HOLD', 'HOLD'])
+        self.assertIn('모의 옵션 대조 실패', result['details'][1]['reason'])
+        self.assertIn('앞 묶음 실패로 준비하지 않음', result['details'][2]['reason'])
+        self.assertNotIn('옵션 대조', result['details'][2]['reason'])
+        self.assertFalse(result['submissionReady'])
+
     def test_initial_cart_failure_reports_stage_without_exception_content(self):
         session = FakeBofeel()
         session.cart_html = '<form id="frmCart">수취인 전화번호 비밀 HTML</form>'

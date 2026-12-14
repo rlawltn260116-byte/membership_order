@@ -198,6 +198,20 @@ def prepare_bofeel_group(session, group, *, retain_for_submit=False):
         m = row['mapping']; key = (m['productId'], m['optionId'])
         if key not in items: items[key] = [m, 0]
         items[key][1] += row['quantity']
+    # 부모가 정한 옵션을 바꾸지 않는다. 같은 상품·색상의 구간을 나눠 보내는 우회도 요청 전에 차단한다.
+    tier_items = {}
+    for row in rows:
+        m = row['mapping']
+        parts = m['optionName'].split(' / ')
+        if re.fullmatch(r'\d+개\s*(?:[~-]\s*\d+개|이상)', parts[-1]):
+            key = (m['productId'], tuple(parts[:-1]))
+            tier_items.setdefault(key, []).append(row)
+    for members in tier_items.values():
+        quantity = sum(row['quantity'] for row in members)
+        for row in members:
+            tier = re.fullmatch(r'(\d+)개\s*(?:[~-]\s*(\d+)개|이상)', row['mapping']['optionName'].split(' / ')[-1])
+            if quantity < int(tier[1]) or (tier[2] and quantity > int(tier[2])):
+                raise LoginError('묶음 합산 수량에 맞는 승인 옵션이 필요합니다')
     session.get_cart().require_empty()
     session.approved_bofeel_items = set(items)
     session.created_rows = []
@@ -368,10 +382,12 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 interrupted = True
                 stop_requested = isinstance(error, StopSignalError)
                 # 실패 뒤 다음 그룹 요청을 보내지 않는다. 원문·예외에는 고객정보가 섞일 수 있다.
-                for pending in groups[index:]:
+                for pending_index, pending in enumerate(groups[index:], start=index):
                     for row in pending['rows']:
                         details.append({'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor,
-                                        'reason': safe_failure(error, 'PREPARE_GROUP')})
+                                        'orderGroup': pending_index + 1,
+                                        'reason': (safe_failure(error, 'PREPARE_GROUP') if pending_index == index else
+                                                   '앞 묶음 실패로 준비하지 않음. 장바구니 확인 후 다시 준비해야 합니다.')})
                 break
         if vendor == 'eroum' and not interrupted:
             session.get_cart().require_empty()
