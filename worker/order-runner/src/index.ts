@@ -781,7 +781,8 @@ async function runOnce() {
         if (usesHttp(job)) {
           httpJobAttempted = true;
         } else if (!browser && !workbookProblem(job) && !isPartsOrder(job)) browser = await chromium.launch({ headless: true });
-        const report = await prepareReport(job, browser);
+        // Firebase는 undefined 값을 거부한다. 보고서의 undefined 필드는 저장 전에 뺀다(12-14 운영 실패 원인).
+        const report = JSON.parse(JSON.stringify(await prepareReport(job, browser))) as Awaited<ReturnType<typeof prepareReport>>;
         const submitMode = job.executionMode === "SUBMIT";
         const completed = submitMode && report.submittedRows === report.totalRows && report.failedRows === 0 && report.holdRows === 0;
         const nextStatus = report.failedRows || report.holdRows ? "HOLD" : completed ? "COMPLETED" : "AWAITING_REVIEW";

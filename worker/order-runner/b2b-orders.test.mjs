@@ -1,4 +1,6 @@
 import test from "node:test";
+import { EventEmitter as __EE } from "node:events";
+const require_events = () => ({ EventEmitter: __EE });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { catalog, planOrders, mapProduct, splitDestination, submissionProblem, submitOnePrepared, publicLedgerRowKey, ledgerReservation, usesHttp } from "./b2b-orders.mjs";
@@ -568,4 +570,25 @@ test("구매 주문발주 BFMB8 행은 발주처 보필로 분류되고 준비 �
     row({ sourceSystem: "보필", productName: "이동변기 BFMB4 / 브라운", lineNo: 2 })]));
   assert.deepEqual(plan.rows.map(r => r.status), ["READY", "READY"]);
   assert.deepEqual(plan.rows.map(r => r.mapping.optionId), ["5094", "4741"]);
+});
+
+test("준비 실패 행 결과에는 Firebase가 거부하는 undefined 필드를 넣지 않는다", async () => {
+  const { runQueueVendor } = await import("./b2b-queue.mjs");
+  const groups = planOrders({ ...job([row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10" })]), sourceSystem: "보필" }).groups;
+  const fakeSpawn = () => {
+    const { EventEmitter } = require_events();
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stdin = { on() {}, write() {}, end() {} };
+    child.kill = () => {};
+    setTimeout(() => {
+      child.stdout.emit("data", JSON.stringify({ event: "prepared", details: [{ lineNo: groups[0].rows[0].lineNo, status: "HOLD", reason: "모의 실패" }], submissionReady: false }) + "\n");
+      child.emit("close", 1);
+    }, 5);
+    return child;
+  };
+  const result = await runQueueVendor("bofeel", groups, { env: { ENABLE_B2B_HTTP_CART: "true", BOFEEL_LOGIN_ID: "x", BOFEEL_LOGIN_PASSWORD: "y" }, spawn: fakeSpawn, timeoutMs: 2000 });
+  const hasUndefined = (value) => value === undefined || (value && typeof value === "object" && Object.values(value).some(hasUndefined));
+  assert.equal(hasUndefined(result), false, JSON.stringify(result));
 });

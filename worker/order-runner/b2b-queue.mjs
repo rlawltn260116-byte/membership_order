@@ -14,7 +14,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, reason: value.reason,
   ...(value.productId ? { productId: value.productId } : {}),
   ...(value.quantity ? { quantity: value.quantity } : {}),
-  vendor: value.vendor, orderGroup: value.orderGroup, addressMode: value.addressMode, submissionReady: value.submissionReady === true });
+  // Firebase는 undefined 값을 거부하므로 값이 있는 필드만 남긴다(준비 실패 행에는 묶음·주소 방식이 없다).
+  ...(value.vendor !== undefined ? { vendor: value.vendor } : {}),
+  ...(value.orderGroup !== undefined ? { orderGroup: value.orderGroup } : {}),
+  ...(value.addressMode !== undefined ? { addressMode: value.addressMode } : {}),
+  submissionReady: value.submissionReady === true });
 
 export async function runQueueVendor(vendor, groups, { env = process.env, spawn = nodeSpawn, onPrepared, submitMode = false, timeoutMs = 180_000 } = {}) {
   if (vendor !== "bofeel" || (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체입니다." };
