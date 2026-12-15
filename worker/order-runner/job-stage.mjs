@@ -3,14 +3,14 @@ import { entryForJob, vendorAction, jobOrderDone, kstParts } from "./vendor-boar
 import { normalizeChannelName } from "./schedule.mjs";
 
 export const JOB_STAGES = [
-  { id: "WAITING", label: "발주서 대기", hint: "검증을 마친 발주서. 서버 준비 요청 전" },
-  { id: "PREPARING", label: "서버 준비", hint: "서버가 장바구니·주문서를 준비 중" },
-  { id: "REVIEW", label: "사람 검토", hint: "서버 결과를 확인하고 수락·보류" },
+  { id: "WAITING", label: "발주서 대기", hint: "검증을 마친 발주서. 금액 확인 전" },
+  { id: "PREPARING", label: "금액 확인", hint: "회사 PC가 장바구니·주문서·금액을 확인 중" },
+  { id: "REVIEW", label: "사람 검토", hint: "금액 확인 결과를 보고 수락·보류" },
   { id: "CONFIRM", label: "주문 확정", hint: "검토 수락 후 최종 승인·제출 대기" },
   { id: "DONE", label: "완료", hint: "접수 결과와 주문번호 확인" },
 ];
 export const CHANNEL_FILTERS = ["전체", "B2B몰", "ERP", "메일", "카톡", "팩스"];
-// 서버 준비가 이 시간(분)을 넘기면 실행 기록 확인을 안내한다.
+// 금액 확인이 이 시간(분)을 넘기면 실행 기록 확인을 안내한다.
 export const SLOW_PREPARE_MINUTES = 10;
 
 const STAGE_BY_STATUS = {

@@ -7,7 +7,7 @@ const NOW = new Date("2026-11-17T10:30:00+09:00");
 const job = (patch) => ({ id: "j", filename: "모의.xlsx", sourceSystem: "보필", status: "READY", createdAt: "2026-11-17T08:00:00+09:00", updatedAt: "2026-11-17T08:00:00+09:00", ...patch });
 
 test("작업 상태를 다섯 단계로 나누고 보류·실패는 사람 검토의 문제 구역으로 보낸다", () => {
-  assert.deepEqual(JOB_STAGES.map((stage) => stage.label), ["발주서 대기", "서버 준비", "사람 검토", "주문 확정", "완료"]);
+  assert.deepEqual(JOB_STAGES.map((stage) => stage.label), ["발주서 대기", "금액 확인", "사람 검토", "주문 확정", "완료"]);
   const expected = { READY: "WAITING", QUEUED: "PREPARING", RUNNING: "PREPARING", AWAITING_REVIEW: "REVIEW", REVIEWED: "CONFIRM", SUBMIT_QUEUED: "CONFIRM", COMPLETED: "DONE" };
   for (const [status, stage] of Object.entries(expected)) assert.deepEqual(jobStage(job({ status })), { stage, problem: false }, status);
   assert.deepEqual(jobStage(job({ status: "HOLD" })), { stage: "REVIEW", problem: true });
@@ -41,7 +41,7 @@ test("단계별로 나누고 미완료는 날짜와 무관, 완료는 오늘 것
   assert.equal(groupJobsByStage(jobs, "B2B몰", NOW).WAITING.length, 1);
 });
 
-test("서버 준비가 오래 걸리면 경과 시간과 느림 표시를 낸다", () => {
+test("금액 확인이 오래 걸리면 경과 시간과 느림 표시를 낸다", () => {
   const running = job({ status: "RUNNING", updatedAt: "2026-11-17T10:00:00+09:00" });
   assert.equal(preparingMinutes(running, NOW), 30);
   assert.equal(isSlowPreparing(running, NOW), true);

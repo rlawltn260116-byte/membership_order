@@ -112,7 +112,7 @@ test('시트 선택 화면은 이름·행·머리글·숨김 안내를 렌더하
   assert.match(html, /숨김 시트 1개/);
   assert.match(html, /사용 행 2개/);
   assert.match(html, /머리글: 주문번호/);
-  assert.match(html, /선택 전에는 저장·서버 준비 요청/);
+  assert.match(html, /선택 전에는 저장·금액 확인/);
   assert.match(html, /value="추가본"/);
   assert.doesNotMatch(html, /value="비공개"/);
 });

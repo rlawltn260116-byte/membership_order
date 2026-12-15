@@ -18,6 +18,6 @@ export default function WorkbookSheetPicker({ source, selectedSheet, onSelect, d
       <strong>{sheet.name}</strong> · 사용 행 {sheet.rowCount}개 (머리글 포함)
       <p className="mt-1 break-words text-xs text-slate-500">머리글: {sheet.headers.join(", ") || "인식된 머리글 없음"}</p>
     </li>)}</ul>
-    {!selectedSheet ? <p role="alert" className="text-sm text-amber-800">시트 선택 전에는 저장·서버 준비 요청을 할 수 없습니다.</p> : null}
+    {!selectedSheet ? <p role="alert" className="text-sm text-amber-800">시트 선택 전에는 저장·금액 확인을 할 수 없습니다.</p> : null}
   </section>;
 }

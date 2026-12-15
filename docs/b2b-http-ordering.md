@@ -2,7 +2,7 @@
 
 ## 주문 워커 실행 계기: 예약 제거와 보필 요청 즉시 실행 (2026-11-17)
 
-사용자 지시(11-17): 주문 워커는 시간마다 돌지 않고, 운영 페이지에 보필 발주서를 올려 `서버 준비 요청`을 누르면 그때 돈다. 이 절이 아래 기록의 "즉시실행기와 예약 실행" 표현보다 우선한다.
+사용자 지시(11-17): 주문 워커는 시간마다 돌지 않고, 운영 페이지에 보필 발주서를 올려 저장하면 그때 돈다. 12-15부터 보필 작업은 보류·실패 행이 없고 공통 검사(부품 주문·수동 업체·시트 확인)를 통과하면 저장 직후 금액 확인(`QUEUED`·`PREPARE`)이 자동 등록되며, 보류 행이 있으면 자동 등록하지 않고 사유를 보여 준다. 다시 실행할 때는 `금액 확인 다시 실행`(이전 이름 `서버 준비 요청`)을 누른다. 이 절이 아래 기록의 "즉시실행기와 예약 실행" 표현보다 우선한다.
 
 - `order-worker.yml`의 `schedule` 트리거를 지웠다. 계기는 `workflow_dispatch` 하나뿐이며 새 문자열 입력 `job_id`를 받는다. `process-queue` job은 `job_id`가 있을 때만 돌고, 작업 ID는 `ORDER_JOB_ID` 환경변수로만 넘긴다(셸 명령에 끼워 넣지 않음). 고정 장바구니 시험 job(`b2b_http_cart`)의 수동 입력 조건은 그대로다.
 - 운영 페이지는 정적 GitHub Pages라서 브라우저에 GitHub 토큰을 둘 수 없다. 저장소에 이미 있던 Apps Script 즉시실행기(`scripts/order_dispatcher.gs`)를 실행 경로로 쓴다. 1분마다 Firebase 대기열을 읽어, 보필 전용 작업이 `QUEUED`(서버 준비 요청) 또는 `SUBMIT_QUEUED`(검토 수락→주문 확정)이면 그 작업 ID 하나를 `job_id`로 넣어 실행을 요청한다. 보필 전용은 작업 업체(비어 있으면 행이 상속)와 모든 행의 업체가 보필이고 부품 작업이 아닌 것이다(워커 `bofeelOnlyJob`과 같은 기준). 작업 업체가 보필이어도 이로움 행이 섞이면 요청하지 않는다. 토큰은 Apps Script 스크립트 속성에만 있다. 이로움 등 다른 업체 작업은 요청하지 않는다.
@@ -12,7 +12,7 @@
 - 워커는 `ORDER_JOB_ID` 환경변수가 있으면(빈 값·공백 포함) 원문 그대로 형식(`[-0-9A-Za-z_]`, 1~64자)을 검사해 맞지 않으면 아무 작업도 바꾸지 않고 실패한다. 그 ID를 최근 건수 제한 없이 직접 읽어 보필 전용 작업이고 대기 상태일 때만 선점하며, 선점 트랜잭션 안에서 다시 확인한다. 다른 작업·이로움·혼합·부품 작업은 건드리지 않는다. 변수 자체가 없을 때의 최근 100건 처리는 로컬 시험용이며 워크플로는 항상 이 변수를 넘긴다(`inputs.job_id != ''`를 통과한 공백 값도 워커가 거부).
 - 보필만 처리하므로 secret 확인 단계에서 이로움 세션(`EROUM_STORAGE_STATE_JSON`)은 필수에서 뺐다. Firebase secret이 없으면 조용히 건너뛰지 않고 실패로 남긴다.
 - 제출 단계는 바꾸지 않았다. `SUBMIT_QUEUED`는 운영 페이지의 검토 수락→주문 확정에서만 생기며, 워커가 기존 승인 코드·내용 증명·원장·행 잠금과 저장소 변수(`ENABLE_B2B_HTTP_SUBMIT`, `B2B_HTTP_SUBMIT_VENDORS`)를 다시 확인한다. 승인 증명 없는 `SUBMIT_QUEUED`는 HOLD된다.
-- 이로움 작업의 서버 준비 요청은 이 경로로 실행되지 않는다. 이로움 자동 실행은 별도 지시가 필요하다.
+- 이로움 작업의 금액 확인 요청은 저장 시 자동 등록되지 않으며 이 경로로 실행되지 않는다. 이로움 자동 실행은 별도 지시가 필요하다.
 
 시험: `worker/order-runner/order-trigger.test.mjs`(워크플로 계기·concurrency, 브라우저 코드에 토큰·실행 요청 없음, 모의 Apps Script 즉시실행기의 보필 전용 한정·혼합·부품 제외·한 건씩·재요청 제한과 새 요청 세대·30건 밖 오래된 대기 작업 발견과 인덱스 없을 때 알림·실패 알림, 모의 Firebase 워커의 단일 작업 선점·비보필·혼합·부품 거부·빈 값·공백·잘못된 ID 거부·승인 없는 제출 HOLD). 모의 즉시실행기는 Firebase REST 조회 조건(`orderBy`·`equalTo`·`limitToLast`)을 실제 의미대로 적용한다.과 `tools/order-upload.test.mjs`의 보필 전체 흐름(실제 화면 준비 요청→즉시실행기→워커 준비→검토 수락→주문 확정→즉시실행기→모의 HTTP 제출→원장·잠금)이다. 실제 사이트·GitHub·Firebase 요청, 워크플로 실행, 운영 설정 변경은 하지 않았다.
 
@@ -27,7 +27,7 @@
 5. Firebase 규칙: 콘솔의 Realtime Database 규칙에서 `order-ops` 아래 `jobs`에 `".indexOn": ["status"]`를 추가한다(기존 읽기·쓰기 규칙은 그대로 둔다). 추가 전에는 즉시실행기가 최근 30건만 보고 하루 한 번 알린다.
 6. 워크플로 켜기: `gh workflow enable order-worker.yml --repo rlawltn260116-byte/membership_order` 후 `gh api repos/rlawltn260116-byte/membership_order/actions/workflows/order-worker.yml --jq .state`가 `active`인지 확인한다. 예약이 없으므로 켜기만으로는 실행되지 않는다.
 7. Apps Script에서 `setup`을 실행해 1분 트리거를 만든다.
-8. 운영 페이지에서 보류해 둔 보필 작업을 열고 `서버 준비 요청`을 누른다. 1~2분 안에 `gh run list --workflow order-worker.yml --repo rlawltn260116-byte/membership_order --limit 3`에 `workflow_dispatch` 실행이 보이고 작업이 `AWAITING_REVIEW` 또는 사유가 있는 `HOLD`로 바뀌어야 한다. Apps Script `status`로 요청 기록을 볼 수 있다.
+8. 운영 페이지에서 보류해 둔 보필 작업을 열고 `금액 확인 실행`(결과가 있으면 `금액 확인 다시 실행`)을 누른다. 1~2분 안에 `gh run list --workflow order-worker.yml --repo rlawltn260116-byte/membership_order --limit 3`에 `workflow_dispatch` 실행이 보이고 작업이 `AWAITING_REVIEW` 또는 사유가 있는 `HOLD`로 바뀌어야 한다. Apps Script `status`로 요청 기록을 볼 수 있다.
 
 멈추기: Apps Script `stop`(트리거 삭제), 필요하면 `gh workflow disable order-worker.yml --repo rlawltn260116-byte/membership_order`.
 
@@ -101,7 +101,7 @@
 
 기본값은 모두 꺼짐이다. 목록은 쉼표로 구분하고 앞뒤 공백을 제거하며, 정확한 소문자 `bofeel`만 운영 HTTP 제출을 지원한다. `eroum`을 목록에 넣거나 예전 `B2B_ORDER_TRANSPORT=http`를 설정해도 이로움은 기존 Playwright를 사용한다. 부모의 업체 검사, Python 큐, 최종 전송기에서 각각 목록을 확인한다. 플래그 해제는 이후 실행의 제출을 차단하며 이미 전송한 주문을 취소하지 않는다. 실행 중인 프로세스가 이미 받은 설정을 소급 변경하지 않는다.
 
-운영 순서는 **서버 준비 요청 → 준비 결과 → 검토 수락 → 주문 확정(승인 코드) → 제출 결과**다. 보필 준비 결과에는 배송지별 주문 묶음, 상품·옵션·수량, 우편번호 판정과 HOLD 사유를 표시한다. 우편번호 없는 행은 PREPARE에서만 보필 검색 폼·조회 전용 경로를 사용한다. 기존 주소 분해 규칙으로 검색어를 만들고 같은 주소는 한 번만 검색한다(최대 30개, 요청 간 1초, 실패·중단 신호 후 재시도 없음). 조회 자식에는 로그인·Firebase·GitHub·승인·원장 비밀값을 보내지 않는다. 기존 `resolveBofeelPostcode`가 정확히 한 후보를 확정해야 한다. 응답 미확인·복수 정확 후보·별칭표 밖 시도 차이는 HOLD다.
+운영 순서는 **금액 확인(보필은 저장 시 자동) → 금액 확인 결과 → 검토 수락 → 주문 확정(승인 코드) → 제출 결과**다. 보필 준비 결과에는 배송지별 주문 묶음, 상품·옵션·수량, 우편번호 판정과 HOLD 사유를 표시한다. 우편번호 없는 행은 PREPARE에서만 보필 검색 폼·조회 전용 경로를 사용한다. 기존 주소 분해 규칙으로 검색어를 만들고 같은 주소는 한 번만 검색한다(최대 30개, 요청 간 1초, 실패·중단 신호 후 재시도 없음). 조회 자식에는 로그인·Firebase·GitHub·승인·원장 비밀값을 보내지 않는다. 기존 `resolveBofeelPostcode`가 정확히 한 후보를 확정해야 한다. 응답 미확인·복수 정확 후보·별칭표 밖 시도 차이는 HOLD다.
 
 검색 응답의 주소·우편번호 근거는 운영 작업의 `rows[].postcodeSearchResponse`에 저장하여 검토와 내용 승인에 묶는다. 원본 주소·상세·`비고(내역)`은 보존하며 제출 모드에서는 검색을 다시 하거나 승인한 배송지를 변경하지 않는다. 준비 스위치가 켜져 있어도 선택 시트·파일·행 출처 검증이 먼저이며, 검증되지 않은 예전 작업은 재업로드해야 한다.
 

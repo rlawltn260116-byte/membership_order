@@ -154,8 +154,8 @@ test("완료 표시는 사람이 보내는 업체만 가능하고 처리 중·�
   assert.equal(patch.vendorOrderDone.scheduleKey, key("선인케어", "09:30"));
   const audit = Object.entries(patch).find(([name]) => name.startsWith("auditLogs/"))[1];
   assert.equal(audit.action, "VENDOR_ORDER_MARKED_DONE");
-  assert.throws(() => manualDonePatch(job({ sourceSystem: "보필" }), NOW), /서버 승인·제출/);
-  assert.throws(() => manualDonePatch({ ...manual, status: "QUEUED" }, NOW), /서버 처리 중/);
+  assert.throws(() => manualDonePatch(job({ sourceSystem: "보필" }), NOW), /자동 주문 승인·제출/);
+  assert.throws(() => manualDonePatch({ ...manual, status: "QUEUED" }, NOW), /자동 처리 중/);
   assert.throws(() => manualDonePatch({ ...manual, orderKind: PARTS_ORDER_KIND }, NOW), /부품/);
   assert.throws(() => manualDonePatch({ ...manual, ...patch }, NOW), /이미/);
   assert.throws(() => manualDonePatch(job({ sourceSystem: "미등록" }), NOW), /시간표/);

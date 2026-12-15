@@ -117,7 +117,9 @@ test('주문 목록과 상세는 전체 폭으로 전환하고 새로고침은 �
   assert.match(table, /<table/);
   assert.match(table, /배송 메모/);
   assert.match(table, /모의 비고/);
-  assert.equal(app.writes.length, 0);
+  // 보필 저장 직후 금액 확인 자동 등록 한 번만 쓰고, 목록·상세 전환은 저장소를 바꾸지 않는다.
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.writes[0][1].status, 'QUEUED');
   app.button(tree, '← 주문 목록').props.onClick();
   app.render();
   app.context.getOrderJob = async () => null;
@@ -162,10 +164,10 @@ test('통합 화면은 업체별 현황판·센터 메뉴를 보존하고 수동
   assert.equal(root['center-queue'].entries[entries[0].id].jobId, 'manual-center');
   app.elements(app.render()).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('주문 관리')).props.onClick();
   await app.context.screenActions.openJob('manual-center');
-  assert.equal(app.button(app.render(), '서버 준비 요청').props.disabled, true);
+  assert.equal(app.button(app.render(), '금액 확인').props.disabled, true);
   const writes = app.writes.length;
   await app.context.screenActions.queueExecution();
-  assert.match(renderToStaticMarkup(app.render()), /서버 자동 준비 대상이 아닙니다/);
+  assert.match(renderToStaticMarkup(app.render()), /자동 금액 확인 대상이 아닙니다/);
   await app.context.screenActions.queueFinalSubmission('모의 승인');
   assert.equal(app.writes.length, writes);
 });
@@ -202,7 +204,7 @@ test('센터 업로드는 수취인 공란을 허용하고 미정 부품을 별�
   await app.context.screenActions.queueFinalSubmission('모의승인');
   assert.equal(app.writes.length, 0);
   const tree = app.render();
-  assert.equal(app.button(tree, '서버 준비 요청').props.disabled, true);
+  assert.equal(app.button(tree, '금액 확인').props.disabled, true);
   assert.ok(renderToStaticMarkup(tree).includes('aria-label="부품 주문(발주처 미정)"'));
   const markup = renderToStaticMarkup(React.createElement(app.context.OrderTable, { rows: parts.rows }));
   assert.ok(markup.includes('센터 발주(수취인: 가상지사)'));
@@ -259,6 +261,10 @@ test('실제 엑셀 업로드는 공용 규칙으로 이름을 나누고 모호�
     });
     assert.equal(saved.holdRows, 5);
     assert.equal(saved.failedRows, 0);
+    // 보류 행이 있으면 보필도 금액 확인을 자동으로 시작하지 않고 사유를 안내한다.
+    assert.equal(app.writes.length, 0);
+    assert.equal(saved.status, 'HOLD');
+    if (vendor === '보필') assert.match(renderToStaticMarkup(app.render()), /보류 5건·실패 0건이 있어 금액 확인을 자동으로 시작하지 않았습니다/);
     const html = renderToStaticMarkup(React.createElement(app.context.OrderTable, { rows: saved.rows }));
     assert.match(html, /납품처에서 수취인 이름을 확정할 수 없음/);
     const held = saved.rows.filter(row => row.status === 'HOLD');
@@ -291,7 +297,9 @@ test('실제 업로드 핸들러는 두 시트 선택 전 저장을 막고 선�
   assert.equal(app.saved[0].rows[0].sourceSheet, '추가');
   assert.equal(app.saved[0].rows[0].quantity, '9');
   assert.equal(app.saved[0].rows[0].memo, '모의 비고');
-  assert.equal(app.writes.length, 0);
+  // 선택한 시트로 저장한 보필 작업만 금액 확인을 자동 등록한다.
+  assert.equal(app.writes.length, 1);
+  assert.equal(app.writes[0][0], app.saved[0].id);
 });
 
 test('실제 핸들러는 단일 보이는 시트를 자동 선택하고 다시 미선택하면 기존 행·저장 가능 상태를 비운다', async () => {
@@ -314,7 +322,7 @@ test('시트 정보 없는 기존 작업은 화면 준비 버튼과 핸들러에
     rows: [], totalRows: 0, readyRows: 0, holdRows: 0, failedRows: 0 });
   await app.context.screenActions.openJob('legacy');
   const tree = app.render();
-  assert.equal(app.button(tree, '서버 준비 요청').props.disabled, true);
+  assert.equal(app.button(tree, '금액 확인').props.disabled, true);
   await app.context.screenActions.queueExecution();
   assert.equal(app.writes.length, 0);
 });
@@ -529,7 +537,7 @@ const vendorTarget = channel => {
   return { key: entry.key, channel: entry.channel, vendor: entry.vendor, method: entry.method };
 };
 
-test('업체 카드로 올린 카톡 업체 발주서는 그 업체·회차로 저장되고 서버 준비 없이 사람 완료 표시로 현황판에 반영된다', async () => {
+test('업체 카드로 올린 카톡 업체 발주서는 그 업체·회차로 저장되고 금액 확인 없이 사람 완료 표시로 현황판에 반영된다', async () => {
   const app = await screen(); app.render();
   const target = vendorTarget('선인케어');
   await app.context.screenActions.handleFile(await vendorFile('20261117_직배(선인케어) 모의.xlsx'), target);
@@ -542,7 +550,7 @@ test('업체 카드로 올린 카톡 업체 발주서는 그 업체·회차로 �
   assert.equal(job.rows[0].sourceSystem, '선인케어');
   assert.equal(job.rows[0].memo, '모의 비고');
   let tree = app.render();
-  assert.equal(app.button(tree, '서버 준비 요청').props.disabled, true);
+  assert.equal(app.button(tree, '금액 확인').props.disabled, true);
   await app.context.screenActions.queueExecution();
   assert.equal(app.writes.length, 0);
   const before = vendorBoardModule.vendorBoard(app.saved).find(item => item.key === target.key);
@@ -569,7 +577,7 @@ test('업체 카드로 올린 카톡 업체 발주서는 그 업체·회차로 �
   assert.equal(vendorBoardModule.vendorBoard(app.saved).find(item => item.key === target.key).statusLabel, '진행 중');
 });
 
-test('업체 카드와 파일명의 업체가 다르면 미리보기·저장을 막고, 보필 카드는 파일명과 무관하게 보필 규칙과 서버 준비를 쓴다', async () => {
+test('업체 카드와 파일명의 업체가 다르면 미리보기·저장을 막고, 보필 카드는 파일명과 무관하게 보필 규칙과 금액 확인 자동 시작을 쓴다', async () => {
   const app = await screen(); app.render();
   await app.context.screenActions.handleFile(await vendorFile('20261117_직배(보필) 모의.xlsx'), vendorTarget('선인케어'));
   app.render();
@@ -584,20 +592,117 @@ test('업체 카드와 파일명의 업체가 다르면 미리보기·저장을 
   assert.equal(bofeel.saved[0].sourceSystem, '보필');
   assert.equal(bofeel.saved[0].rows[0].customerName, '보필');
   assert.equal(bofeel.saved[0].scheduleKey, '보필|09:00');
+  // 보필 카드 업로드도 저장 직후 금액 확인이 자동 등록되어 버튼은 처리 중 상태로 잠긴다.
+  assert.equal(bofeel.saved[0].status, 'QUEUED');
+  assert.equal(bofeel.writes.length, 1);
   const tree = bofeel.render();
-  assert.equal(bofeel.button(tree, '서버 준비 요청').props.disabled, false);
+  assert.equal(bofeel.button(tree, '금액 확인').props.disabled, true);
   await bofeel.context.screenActions.markVendorOrderDone(bofeel.saved[0]);
-  assert.equal(bofeel.writes.length, 0);
+  assert.equal(bofeel.writes.length, 1);
 });
 
-test('통합 현황은 오늘 작업을 다섯 단계 열로 보여 주고 보류·실패와 느린 서버 준비를 표시한다', async () => {
+test('보필 발주서는 저장 직후 금액 확인을 자동 등록하고, 이로움·저장 실패·재실행은 기존처럼 사람이 버튼으로 진행한다', async () => {
+  const book = async (name, product) => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('발주').addRows([
+      ['주문번호', '납품처', '납품처전화번호', '품명', '주문수량', '비고(내역)'],
+      ['TEST', '가상시 모의로 1_모의인', '01000000000', product, 1, '모의 비고']]);
+    return new File([await workbook.xlsx.writeBuffer()], name);
+  };
+  const statusText = app => renderToStaticMarkup(React.createElement('div', null, app.elements(app.render()).find(node => node.props?.role === 'status')));
+
+  // 1) 보류·실패 없는 보필 작업: 수동 버튼과 같은 PREPARE 내용으로 한 번만 등록한다. 제출 요청은 만들지 않는다.
+  const app = await screen(); app.render();
+  await app.context.screenActions.handleFile(await book('20261215_직배(보필) 모의.xlsx', 'BFSH10'), vendorTarget('보필'));
+  app.render();
+  await app.context.screenActions.saveJob();
+  assert.equal(app.saved.length, 1);
+  assert.equal(app.writes.length, 1);
+  const [id, patch] = app.writes[0];
+  assert.equal(id, app.saved[0].id);
+  assert.deepEqual(Object.keys(patch).sort(), ['dashboardReview', 'executionMode', 'scheduledPreparation', 'status', 'updatedAt']);
+  assert.equal(patch.status, 'QUEUED');
+  assert.equal(patch.executionMode, 'PREPARE');
+  assert.equal(patch.scheduledPreparation, null);
+  assert.deepEqual({ ...patch.dashboardReview, updatedAt: undefined }, { state: 'QUEUED', required: true, finalSubmissionApproved: false, updatedAt: undefined });
+  assert.equal(app.saved[0].dashboardReview.finalSubmissionApproved, false);
+  assert.match(statusText(app), /금액 확인을 자동으로 시작했습니다/);
+  assert.doesNotMatch(statusText(app), /서버/);
+  assert.equal(jobStageModule.jobStage(app.saved[0]).stage, 'PREPARING');
+  let tree = app.render();
+  assert.equal(app.button(tree, '금액 확인').props.disabled, true);
+  // 상주 실행기는 자동 등록된 이 작업 하나만 준비 실행으로 가져간다.
+  const dispatcher = await dispatcherHarness({ jobs: () => Object.fromEntries(app.saved.map(job => [job.id, job])) });
+  dispatcher.tick();
+  assert.deepEqual(dispatcher.dispatches.at(-1), { ref: 'main', inputs: { job_id: id } });
+
+  // 준비 결과가 이미 있는 작업은 같은 버튼이 '금액 확인 다시 실행'으로 보이고 수동 재실행도 같은 내용을 쓴다.
+  Object.assign(app.saved[0], { status: 'AWAITING_REVIEW', report: { totalRows: 1, successRows: 1, failedRows: 0, holdRows: 0, canSubmit: true, transport: 'HTTP', finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 준비' }] } });
+  await app.context.screenActions.openJob(id);
+  tree = app.render();
+  assert.equal(app.button(tree, '금액 확인 다시 실행').props.disabled, false);
+  await app.context.screenActions.queueExecution();
+  assert.equal(app.writes.length, 2);
+  assert.deepEqual(Object.keys(app.writes[1][1]).sort(), Object.keys(patch).sort());
+  assert.equal(app.saved[0].status, 'QUEUED');
+  assert.match(statusText(app), /금액 확인을 등록했습니다/);
+
+  // 2) 이로움은 자동 등록하지 않고 지금처럼 '금액 확인 실행' 버튼을 눌러야 한다.
+  const eroum = await screen(); eroum.render();
+  await eroum.context.screenActions.handleFile(await book('20261215_직배(이로움) 모의.xlsx', 'DYJ-03'), vendorTarget('이로움'));
+  eroum.render();
+  await eroum.context.screenActions.saveJob();
+  assert.equal(eroum.saved.length, 1);
+  assert.equal(eroum.saved[0].status, 'READY');
+  assert.equal(eroum.writes.length, 0);
+  assert.doesNotMatch(statusText(eroum), /자동으로 시작/);
+  tree = eroum.render();
+  assert.equal(eroum.button(tree, '금액 확인 실행').props.disabled, false);
+
+  // 3) 자동 등록 저장이 실패해도 작업은 남고, 실패 사유와 버튼 안내를 보여 준다.
+  const failing = await screen(); failing.render();
+  // 화면 코드와 같은 실행 영역의 Error로 던져야 실제 브라우저처럼 사유가 전달된다.
+  const ScreenError = vm.runInContext('Error', failing.context);
+  failing.context.updateOrderJob = async () => { throw new ScreenError('모의 저장 오류'); };
+  await failing.context.screenActions.handleFile(await book('20261215_직배(보필) 모의2.xlsx', 'BFSH10'), vendorTarget('보필'));
+  failing.render();
+  await failing.context.screenActions.saveJob();
+  assert.equal(failing.saved.length, 1);
+  assert.equal(failing.saved[0].status, 'READY');
+  assert.match(statusText(failing), /금액 확인 자동 시작에 실패했습니다\(모의 저장 오류\)/);
+  assert.equal(failing.button(failing.render(), '금액 확인 실행').props.disabled, false);
+
+  // 4) 시트 정보가 없는 보필 작업 등 공통 검사에 걸리면 자동 판정도 사유를 돌려준다.
+  const legacy = { id: 'legacy', filename: '20261215_모의.xlsx', sourceSystem: '보필', status: 'READY', holdRows: 0, failedRows: 0,
+    rows: [{ lineNo: 2, sourceSystem: '보필', status: 'READY', productName: 'BFSH10' }] };
+  assert.match(app.context.autoPrepareProblem(legacy), /자동으로 시작하지 않았습니다/);
+  assert.match(app.context.autoPrepareProblem({ ...app.saved[0], status: 'READY', rows: [{ ...app.saved[0].rows[0], sourceSystem: '이로움' }] }), /다른 업체 행/);
+  assert.match(app.context.autoPrepareProblem({ ...app.saved[0], status: 'READY', orderKind: 'UNASSIGNED_PARTS' }), /자동 준비·제출 대상이 아닙니다/);
+  assert.equal(app.context.autoPrepareProblem({ ...eroum.saved[0] }), '금액 확인 자동 시작 대상 업체가 아닙니다.');
+  assert.match(app.context.autoPrepareProblem({ ...app.saved[0], status: 'READY', failedRows: 0, rows: [{ ...app.saved[0].rows[0], status: 'FAILED' }] }), /실패 1건이 있어 금액 확인을 자동으로 시작하지 않았습니다/);
+
+  // 5) 판정은 화면 미리보기가 아니라 저장 결과(센터 행 병합 후)를 기준으로 한다. 병합된 행이 보류면 자동 등록하지 않는다.
+  const merged = await screen(); merged.render();
+  merged.context.createOrderJob = async value => {
+    const job = { ...value, id: 'merged', rows: [...value.rows, { ...value.rows[0], lineNo: 99, status: 'HOLD', reason: '모의 센터 보류' }], holdRows: 1, status: 'HOLD' };
+    merged.saved.push(job); return job;
+  };
+  await merged.context.screenActions.handleFile(await book('20261215_직배(보필) 모의3.xlsx', 'BFSH10'), vendorTarget('보필'));
+  merged.render();
+  await merged.context.screenActions.saveJob();
+  assert.equal(merged.saved.length, 1);
+  assert.equal(merged.writes.length, 0);
+  assert.match(statusText(merged), /보류 1건·실패 0건이 있어 금액 확인을 자동으로 시작하지 않았습니다/);
+});
+
+test('통합 현황은 오늘 작업을 다섯 단계 열로 보여 주고 보류·실패와 느린 금액 확인을 표시한다', async () => {
   const app = await screen();
   const now = Date.now();
   const at = minutes => new Date(now - minutes * 60000).toISOString();
   const mk = (id, status, extra = {}) => ({ id, filename: `${id}.xlsx`, sourceSystem: '보필', status, totalRows: 2, holdRows: 0, failedRows: 0, createdAt: at(5), updatedAt: at(1), ...extra });
   const jobs = [mk('wait', 'READY'), mk('prep', 'RUNNING', { updatedAt: at(45) }), mk('rev', 'AWAITING_REVIEW'), mk('bad', 'HOLD', { holdRows: 1 }), mk('conf', 'REVIEWED'), mk('fin', 'COMPLETED')];
   const html = renderToStaticMarkup(React.createElement(app.context.OverviewPage, { jobs, noOrders: [], onOpenJob() {}, onOpenInventory() {}, onSelectVendor() {}, onOpenRuns() {} }));
-  for (const label of ['발주서 대기', '서버 준비', '사람 검토', '주문 확정', '완료']) assert.ok(html.includes(`aria-label="${label} 열"`), label);
+  for (const label of ['발주서 대기', '금액 확인', '사람 검토', '주문 확정', '완료']) assert.ok(html.includes(`aria-label="${label} 열"`), label);
   for (const label of ['전체', 'B2B몰', 'ERP', '메일', '카톡', '팩스']) assert.ok(html.includes(`>${label}</button>`), label);
   assert.ok(html.includes('aria-label="보류·실패 작업"'));
   assert.ok(html.includes('45분 경과'));

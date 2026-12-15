@@ -5,7 +5,7 @@ import { PARTS_ORDER_KIND } from "./order-classification.mjs";
 
 export const BOARD_STATUS = { BEFORE: "BEFORE", IN_PROGRESS: "IN_PROGRESS", DONE: "DONE", NO_ORDER: "NO_ORDER" };
 export const BOARD_STATUS_LABEL = { BEFORE: "발주 전", IN_PROGRESS: "진행 중", DONE: "발주 완료", NO_ORDER: "발주없음" };
-// 서버 자동 준비·제출이 연결된 B2B몰. 나머지 B2B몰은 사이트에서 사람이 주문한다.
+// 회사 PC 자동 준비·제출이 연결된 B2B몰. 나머지 B2B몰은 사이트에서 사람이 주문한다.
 export const AUTOMATED_B2B_CHANNELS = ["보필", "이로움"];
 const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "AWAITING_REVIEW", "REVIEWED", "SUBMIT_QUEUED"];
 
@@ -23,7 +23,7 @@ export function findBoardEntry(key) {
 }
 
 const STEPS = {
-  B2B_AUTO: ["발주서 업로드 후 클라우드 저장", "서버 준비 요청(장바구니·주문서 준비)", "서버 결과 검토·수락", "최종 승인 후 서버가 주문 제출"],
+  B2B_AUTO: ["발주서 업로드 후 클라우드 저장", "금액 확인(장바구니·주문서 준비, 보필은 저장 시 자동 시작)", "금액 확인 결과 검토·수락", "주문 확정 후 회사 PC가 주문 제출"],
   B2B_MANUAL: ["발주서 업로드 후 클라우드 저장", "입력값 확인", "B2B몰 사이트에서 직접 주문", "주문 후 발주 완료 표시"],
   ERP: ["발주서 업로드 후 클라우드 저장", "ERP 입력값 확인", "거래처 포털(ERP)에서 주문 등록", "등록 후 발주 완료 표시"],
   EMAIL: ["발주서 업로드 후 클라우드 저장", "메일 초안 복사·발주서 엑셀 내려받기", "메일에 발주서를 첨부해 보내기(받는 사람은 로컬 메모 확인)", "보낸 뒤 발주 완료 표시"],
@@ -188,16 +188,16 @@ export function printableOrderHtml(entry, rows, now = new Date()) {
 
 const BLOCKED_DONE_STATUSES = ["QUEUED", "RUNNING", "AWAITING_REVIEW", "REVIEWED", "SUBMIT_QUEUED"];
 
-// 사람이 업체에 보낸 뒤 누르는 완료 표시. 서버 자동 주문 업체와 처리 중 작업은 막는다.
+// 사람이 업체에 보낸 뒤 누르는 완료 표시. 자동 주문 업체와 처리 중 작업은 막는다.
 export function manualDonePatch(job, now = new Date(), actorName = "주문 운영자") {
   if (!job) throw new Error("작업을 먼저 선택해 주세요.");
   if (job.orderKind === PARTS_ORDER_KIND) throw new Error("부품 주문(발주처 미정)은 완료 표시할 수 없습니다.");
   const entry = entryForJob(job);
   const action = entry ? vendorAction(entry) : null;
   if (!entry || !action) throw new Error("시간표에 없는 업체는 완료 표시할 수 없습니다.");
-  if (!action.manualDone) throw new Error(`${entry.channel}은 서버 승인·제출 결과로만 완료됩니다.`);
+  if (!action.manualDone) throw new Error(`${entry.channel}은 자동 주문 승인·제출 결과로만 완료됩니다.`);
   if (jobOrderDone(job)) throw new Error("이미 발주 완료로 표시된 작업입니다.");
-  if (BLOCKED_DONE_STATUSES.includes(job.status)) throw new Error("서버 처리 중인 작업은 완료 표시할 수 없습니다.");
+  if (BLOCKED_DONE_STATUSES.includes(job.status)) throw new Error("자동 처리 중인 작업은 완료 표시할 수 없습니다.");
   const at = now.toISOString();
   const auditId = `${now.getTime()}-vendor-order-done`;
   return {

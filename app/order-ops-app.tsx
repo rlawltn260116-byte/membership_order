@@ -599,7 +599,7 @@ function statusLabel(status: string) {
   if (status === "HOLD") return "보류";
   if (status === "FAILED") return "실패";
   if (status === "QUEUED") return "실행 대기";
-  if (status === "RUNNING") return "서버 처리 중";
+  if (status === "RUNNING") return "회사 PC 처리 중";
   if (status === "AWAITING_REVIEW") return "운영자 검토 대기";
   if (status === "REVIEWED") return "검토 완료";
   if (status === "SUBMIT_QUEUED") return "최종 제출 대기";
@@ -825,7 +825,7 @@ function KanbanCard({ job, now, onOpenJob, onOpenRuns }: { job: Job; now: Date; 
       </button>
       {slow ? (
         <div className="flex flex-col items-start gap-2 rounded-b-2xl border-t border-orange-100 bg-orange-50 px-4 py-3 text-xs leading-5 text-orange-900">
-          <span className="break-keep">서버 준비가 오래 걸리고 있습니다. 실행 기록에서 진행 상황을 확인하세요.</span>
+          <span className="break-keep">금액 확인이 오래 걸리고 있습니다. 회사 PC가 켜져 있는지와 실행 기록의 진행 상황을 확인하세요.</span>
           {onOpenRuns ? <button type="button" onClick={onOpenRuns} className="rounded-full border border-orange-300 bg-white px-3 py-1.5 font-bold text-orange-800 hover:bg-orange-100">실행 기록 보기</button> : null}
         </div>
       ) : null}
@@ -844,7 +844,7 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="text-xl font-black tracking-tight">오늘 작업 단계</h2>
-            <p className="mt-1 text-sm text-slate-600">발주서 대기 → 서버 준비 → 사람 검토 → 주문 확정 → 완료. 카드를 누르면 주문 상세를 엽니다.</p>
+            <p className="mt-1 text-sm text-slate-600">발주서 대기 → 금액 확인 → 사람 검토 → 주문 확정 → 완료. 카드를 누르면 주문 상세를 엽니다.</p>
           </div>
           <div role="group" aria-label="채널 필터" className="flex flex-wrap gap-2">
             {CHANNEL_FILTERS.map((name) => (
@@ -944,7 +944,7 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${boardStatusClass(item.status)}`}>{item.statusLabel}</span>
                   </div>
                   <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-slate-600">{methodIcon(item.action?.kind)}{item.action?.label ?? item.entry.method} · <span className="text-[15px] font-bold tabular-nums text-slate-800">접수 {item.entry.receiptDeadline ?? "미정"}</span></p>
-                  {item.jobs.length ? <p className="mt-1 text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 서버 처리·검토 중" : ""}</p> : null}
+                  {item.jobs.length ? <p className="mt-1 text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 금액 확인·검토 중" : ""}</p> : null}
                   {item.overdue ? <p className="mt-1 text-[11px] font-semibold text-red-700">발주마감 지남</p> : null}
                 </button>
                 {!item.jobs.length ? <span className="absolute bottom-2 right-2 flex items-center gap-2"><span className="text-xs font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-7 w-7 items-center justify-center rounded-md border text-sm font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
@@ -989,6 +989,48 @@ async function copyText(text: string) {
 }
 
 const BUSY_JOB_STATUSES = ["QUEUED", "RUNNING", "AWAITING_REVIEW", "REVIEWED", "SUBMIT_QUEUED"];
+
+// 저장 직후 금액 확인(PREPARE)을 자동으로 등록하는 업체. 다른 업체는 사람이 버튼으로 시작한다.
+const AUTO_PREPARE_CHANNELS = ["보필"];
+
+// 금액 확인 버튼과 자동 시작이 함께 쓰는 공통 검사. 부품 주문·수동 업체·시트 문제를 막는다.
+function preparationProblem(job: Job): string | null {
+  if (isPartsOrder(job)) return `${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`;
+  const action = vendorAction(entryForJob(job) ?? normalizeChannelName(job.sourceSystem));
+  if (action && !action.serverPrepare) return `${action.label} 업체는 자동 금액 확인 대상이 아닙니다. 발주 형태별 작업에서 진행해 주세요.`;
+  return workbookProblem(job);
+}
+
+// 자동 시작은 공통 검사에 더해 모든 행이 보필 행이고 보류·실패 행이 하나도 없는 새 작업에만 허용한다.
+function autoPrepareProblem(job: Job): string | null {
+  if (!AUTO_PREPARE_CHANNELS.includes(normalizeChannelName(job.sourceSystem))) return "금액 확인 자동 시작 대상 업체가 아닙니다.";
+  const problem = preparationProblem(job);
+  if (problem) return `${problem} 금액 확인을 자동으로 시작하지 않았습니다.`;
+  const rows = job.rows ?? [];
+  const hold = rows.filter((row) => row.status === "HOLD").length;
+  const failed = rows.filter((row) => row.status === "FAILED").length;
+  if (hold || failed || job.holdRows || job.failedRows) return `보류 ${hold || job.holdRows || 0}건·실패 ${failed || job.failedRows || 0}건이 있어 금액 확인을 자동으로 시작하지 않았습니다. 행별 사유를 확인해 주세요.`;
+  if (!rows.length || rows.some((row) => row.status !== "READY")) return "확인되지 않은 행이 있어 금액 확인을 자동으로 시작하지 않았습니다.";
+  if (rows.some((row) => normalizeChannelName(row.sourceSystem) !== normalizeChannelName(job.sourceSystem))) return "다른 업체 행이 섞여 있어 금액 확인을 자동으로 시작하지 않았습니다.";
+  if (job.status !== "READY") return "저장 상태가 준비 완료가 아니어서 금액 확인을 자동으로 시작하지 않았습니다.";
+  return null;
+}
+
+// 금액 확인 등록 내용. 회사 PC 상주 워커가 QUEUED·PREPARE 작업을 가져가 장바구니·주문서·금액을 확인한다.
+function preparationPatch(queuedAt: string, reservation: ReturnType<typeof nextPreparation> | null = null) {
+  return {
+    status: "QUEUED",
+    scheduledPreparation: reservation,
+    executionMode: "PREPARE",
+    dashboardReview: {
+      state: "QUEUED",
+      required: true,
+      finalSubmissionApproved: false,
+      updatedAt: queuedAt,
+    },
+    updatedAt: queuedAt,
+  };
+}
 
 // 작업 한 건에 대한 발주 형태별 동작. 이 화면은 메일·팩스·카톡을 보내지 않는다.
 function VendorOrderActions({ job, loading, onNotice, onMarkDone, onUndoDone }: { job: Job; loading: boolean; onNotice: (text: string) => void; onMarkDone: (job: Job) => void; onUndoDone: (job: Job) => void }) {
@@ -1043,7 +1085,7 @@ function VendorOrderActions({ job, loading, onNotice, onMarkDone, onUndoDone }: 
             <Button variant="outline" onClick={() => void copy([ORDER_SHEET_HEADERS, ...orderSheetRows(rows)].map((cells) => cells.join("\t")).join("\n"), "입력값")}><Copy className="h-4 w-4" />입력값 복사</Button>
             <Button variant="outline" onClick={() => void downloadOrderSheet(entry, rows)}><Download className="h-4 w-4" />발주서 엑셀 내려받기</Button>
           </div>
-          <p className="text-xs text-slate-600">{action.kind === "ERP" ? "ERP 품목코드·거래처는 자동 확정하지 않습니다. 포털에서 품목·수량·납품처를 대조해 등록하세요." : "이 B2B몰은 아직 서버 자동 주문이 연결되지 않았습니다. 사이트에서 상품·옵션·신규 배송지를 직접 입력하세요."}</p>
+          <p className="text-xs text-slate-600">{action.kind === "ERP" ? "ERP 품목코드·거래처는 자동 확정하지 않습니다. 포털에서 품목·수량·납품처를 대조해 등록하세요." : "이 B2B몰은 아직 자동 주문이 연결되지 않았습니다. 사이트에서 상품·옵션·신규 배송지를 직접 입력하세요."}</p>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
@@ -1113,7 +1155,7 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
             ) : item.status === BOARD_STATUS.BEFORE ? (
               <Button variant="outline" disabled={loading} onClick={() => onNoOrder(item)}>발주없음 표시</Button>
             ) : null}
-            <p className="text-xs text-slate-600">{action?.kind === "B2B_AUTO" ? "업로드하면 주문 관리 화면에서 시트 확인·저장 후 서버 준비 요청을 진행합니다. 실제 제출은 검토와 최종 승인 뒤에만 실행됩니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
+            <p className="text-xs text-slate-600">{action?.kind === "B2B_AUTO" ? "업로드하면 주문 관리 화면에서 시트 확인·저장 후 금액 확인을 진행합니다(보필은 저장하면 자동 시작). 실제 제출은 검토 수락과 주문 확정 뒤에만 실행됩니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
             {notice ? <p className="rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{notice}</p> : null}
             <div className="space-y-3">
               <h3 className="text-sm font-semibold">오늘 올린 발주서 {item.jobs.length}개</h3>
@@ -1345,6 +1387,7 @@ export default function OrderOpsApp() {
       const now = new Date().toISOString();
       const { normalRows, partsRows } = partitionOrderRows(previewRows);
       let job: { id: string } | undefined;
+      const created: Job[] = [];
       for (const batch of [normalRows, partsRows].filter(batch => batch.length)) {
         const parts = batch === partsRows;
         const readyRows = batch.filter((row) => row.status === "READY").length;
@@ -1371,8 +1414,24 @@ export default function OrderOpsApp() {
           rows: batch,
           auditLogs: [{ id: `${Date.now()}-created`, jobId: "", action: "ORDER_CREATED", actorName: "주문 운영자", actorEmail: "", detail: `${filename} 주문 ${batch.length}건 접수`, createdAt: now }],
         });
+        if (job) created.push(job as unknown as Job);
       }
-      setMessage(uploadTarget && vendorAction(uploadTarget.channel)?.manualDone ? `클라우드 작업으로 저장했습니다. 아래 ${vendorAction(uploadTarget.channel)?.label} 작업에서 초안을 만들고, 업체에 보낸 뒤 발주 완료로 표시하세요.` : "클라우드 작업으로 저장했습니다.");
+      let savedMessage = uploadTarget && vendorAction(uploadTarget.channel)?.manualDone ? `클라우드 작업으로 저장했습니다. 아래 ${vendorAction(uploadTarget.channel)?.label} 작업에서 초안을 만들고, 업체에 보낸 뒤 발주 완료로 표시하세요.` : "클라우드 작업으로 저장했습니다.";
+      // 보필 작업은 저장 직후 금액 확인을 자동 등록한다. 센터 행을 합친 저장 결과를 기준으로 검사한다.
+      const autoJob = created.find(item => item.orderKind !== PARTS_ORDER_KIND && AUTO_PREPARE_CHANNELS.includes(normalizeChannelName(item.sourceSystem)));
+      if (autoJob) {
+        const problem = autoPrepareProblem(autoJob);
+        if (problem) savedMessage = `클라우드 작업으로 저장했습니다. ${problem}`;
+        else {
+          try {
+            await updateOrderJob(autoJob.id, preparationPatch(new Date().toISOString()));
+            savedMessage = "클라우드 작업으로 저장하고 금액 확인을 자동으로 시작했습니다. 회사 PC가 확인을 마치면 금액 확인 결과 탭에서 검토해 주세요.";
+          } catch (error) {
+            savedMessage = `클라우드 작업으로 저장했지만 금액 확인 자동 시작에 실패했습니다(${error instanceof Error ? error.message : "상태 변경 오류"}). 금액 확인 실행 버튼을 눌러 주세요.`;
+          }
+        }
+      }
+      setMessage(savedMessage);
       setPreviewRows([]);
       await loadJobs();
       if (job) await openJob(String(job.id));
@@ -1385,10 +1444,7 @@ export default function OrderOpsApp() {
 
   async function queueExecution(reserve = false) {
     if (!activeJob) return;
-    if (isPartsOrder(activeJob)) { setMessage(`${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`); return; }
-    const manualAction = vendorAction(entryForJob(activeJob) ?? normalizeChannelName(activeJob.sourceSystem));
-    if (manualAction && !manualAction.serverPrepare) { setMessage(`${manualAction.label} 업체는 서버 자동 준비 대상이 아닙니다. 발주 형태별 작업에서 진행해 주세요.`); return; }
-    const problem = workbookProblem(activeJob);
+    const problem = preparationProblem(activeJob);
     if (problem) { setMessage(problem); return; }
     setLoading(true);
     try {
@@ -1397,19 +1453,8 @@ export default function OrderOpsApp() {
       const reservation = reserve ? nextPreparation(activeJob.sourceSystem) : null;
       if (reserve && !reservation) throw new Error("마감 시각이 없어 예약할 수 없습니다.");
       if (reserve && rows.some((row) => normalizeChannelName(row.sourceSystem) !== normalizeChannelName(activeJob.sourceSystem))) throw new Error("업체별로 주문을 나누어 예약해 주세요.");
-      await updateOrderJob(activeJob.id, {
-        status: "QUEUED",
-        scheduledPreparation: reservation,
-        executionMode: "PREPARE",
-        dashboardReview: {
-          state: "QUEUED",
-          required: true,
-          finalSubmissionApproved: false,
-          updatedAt: queuedAt,
-        },
-        updatedAt: queuedAt,
-      });
-      setMessage(reservation ? `${formatDateTime(reservation.runAt)} 준비 예약을 등록했습니다. 실제 제출에는 검토와 최종 승인이 필요합니다.` : "서버 준비 요청을 등록했습니다. 준비 결과는 이 페이지의 검토 탭에서 확인합니다.");
+      await updateOrderJob(activeJob.id, preparationPatch(queuedAt, reservation));
+      setMessage(reservation ? `${formatDateTime(reservation.runAt)} 준비 예약을 등록했습니다. 실제 제출에는 검토와 최종 승인이 필요합니다.` : "금액 확인을 등록했습니다. 회사 PC가 확인을 마치면 금액 확인 결과 탭에서 검토합니다.");
       await loadJobs();
       await openJob(activeJob.id);
     } catch (error) {
@@ -1452,7 +1497,7 @@ export default function OrderOpsApp() {
     setLoading(true);
     try {
       await excludeCenterRow(activeJob.id, centerId);
-      setMessage('센터 상품을 대기열로 돌렸습니다. 남은 행은 서버 준비와 검토·승인을 다시 진행해 주세요.');
+      setMessage('센터 상품을 대기열로 돌렸습니다. 남은 행은 금액 확인과 검토·승인을 다시 진행해 주세요.');
       await loadJobs(); await openJob(activeJob.id);
     } catch (error) { setMessage(error instanceof Error ? error.message : '센터 제외 실패'); }
     finally { setLoading(false); }
@@ -1515,7 +1560,7 @@ export default function OrderOpsApp() {
         },
         updatedAt: approvedAt,
       });
-      setMessage("실제 주문 확정 요청을 등록했습니다. 서버가 상품과 배송정보 및 제출 잠금을 다시 검증합니다.");
+      setMessage("실제 주문 확정 요청을 등록했습니다. 회사 PC가 상품과 배송정보 및 제출 잠금을 다시 검증한 뒤 바로 제출합니다.");
       await loadJobs();
       await openJob(activeJob.id);
     } catch (error) {
@@ -1732,7 +1777,7 @@ export default function OrderOpsApp() {
                   ) : null}
                 </div>
                 <p className="mt-1 text-sm text-slate-600">
-                  서버 처리 결과 확인과 수락·보류는 이 페이지에서 진행합니다. 최종 주문 제출은 별도 승인 단계입니다.
+                  금액 확인 결과 확인과 수락·보류는 이 페이지에서 진행합니다. 최종 주문 제출은 별도 승인 단계입니다.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1750,7 +1795,7 @@ export default function OrderOpsApp() {
                   <><Button variant="outline" onClick={() => void queueExecution(true)} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || process.env.NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING !== "true" || !activeJob || !nextPreparation(activeJob.sourceSystem) || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>시간표로 준비 예약 (기본 꺼짐)</Button>
                   <Button onClick={() => void queueExecution()} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || !activeJob || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>
                     <PlayCircle className="h-4 w-4" />
-                    서버 준비 요청
+                    {activeJob?.report || activeJob?.lastReport ? "금액 확인 다시 실행" : "금액 확인 실행"}
                   </Button></>
                 )}
               </div>
@@ -1767,7 +1812,7 @@ export default function OrderOpsApp() {
             <Tabs defaultValue="rows" className="p-4">
               <TabsList>
                 <TabsTrigger value="rows">주문 행</TabsTrigger>
-                <TabsTrigger value="review">서버 결과 검토</TabsTrigger>
+                <TabsTrigger value="review">금액 확인 결과</TabsTrigger>
                 <TabsTrigger value="policy">실행 정책</TabsTrigger>
                 <TabsTrigger value="audit">작업 로그</TabsTrigger>
               </TabsList>
@@ -1775,7 +1820,7 @@ export default function OrderOpsApp() {
                 <OrderRowsPanel rows={rows} />
               </TabsContent>
               <TabsContent value="review" className="mt-4">
-                {activeJob?.lastReport && !activeJob.report ? <section aria-label="이전 처리 결과" className="mb-4 rounded-lg border border-[#d5dae1] p-4"><h3 className="font-semibold">이전 처리 결과 (센터 복귀·제외 전, 읽기 전용)</h3><p className="my-2 text-sm text-slate-600">이 결과는 승인에 사용할 수 없습니다. 사유를 확인한 뒤 남은 행의 서버 준비를 다시 진행해 주세요.</p><ul className="space-y-2 text-sm">{activeJob.lastReport.details.map((detail, index) => <li key={`${detail.lineNo}-${index}`}>{detail.lineNo}행 · {statusLabel(detail.status)} · {detail.reason}</li>)}</ul></section> : null}
+                {activeJob?.lastReport && !activeJob.report ? <section aria-label="이전 처리 결과" className="mb-4 rounded-lg border border-[#d5dae1] p-4"><h3 className="font-semibold">이전 처리 결과 (센터 복귀·제외 전, 읽기 전용)</h3><p className="my-2 text-sm text-slate-600">이 결과는 승인에 사용할 수 없습니다. 사유를 확인한 뒤 남은 행의 금액 확인을 다시 실행해 주세요.</p><ul className="space-y-2 text-sm">{activeJob.lastReport.details.map((detail, index) => <li key={`${detail.lineNo}-${index}`}>{detail.lineNo}행 · {statusLabel(detail.status)} · {detail.reason}</li>)}</ul></section> : null}
                 {activeJob?.rows?.some(row => row.centerQueueId) ? <div className="mb-4 space-y-2 rounded-lg border border-amber-200 p-4"><h3 className="font-semibold">함께 포함한 센터 발주</h3>{activeJob.rows.filter(row => row.centerQueueId).map(row => <div key={row.centerQueueId} className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>{row.productName} · {row.quantity}개 · {row.recipientName} · {row.sourceFile} {row.sourceLineNo}행</span><Button variant="outline" disabled={loading || !["READY", "HOLD", "FAILED", "AWAITING_REVIEW", "REVIEWED"].includes(activeJob.status)} onClick={() => void removeCenter(row.centerQueueId!)}>빼고 대기열로 돌리기</Button></div>)}</div> : null}
                 <WorkerReviewPanel
                   job={activeJob}
@@ -1897,7 +1942,7 @@ function WorkerReviewPanel({
   if (job && ["QUEUED", "RUNNING", "SUBMIT_QUEUED"].includes(job.status)) {
     return (
       <EmptyPanel
-        title={job.executionMode === "SUBMIT" ? "실제 주문 확정을 처리하고 있습니다" : "서버가 주문을 준비하고 있습니다"}
+        title={job.executionMode === "SUBMIT" ? "실제 주문 확정을 처리하고 있습니다" : "회사 PC가 금액을 확인하고 있습니다"}
         text={job.executionMode === "SUBMIT"
           ? `배송정보와 상품을 다시 확인한 뒤 ${job.sourceSystem}에 주문을 제출합니다. 이전 준비 결과는 새 실행이 끝나면 교체됩니다.`
           : "이전 결과는 새 실행의 승인에 사용할 수 없습니다. 처리가 끝나면 이 화면에 최신 결과가 표시됩니다."}
@@ -1908,8 +1953,8 @@ function WorkerReviewPanel({
   if (!job?.report) {
     return (
       <EmptyPanel
-        title="서버 결과가 아직 없습니다"
-        text="서버 준비 요청을 등록하면 상품·수량·수취인·배송지와 처리 결과, 예외 사유가 이 화면에 표시됩니다."
+        title="금액 확인 결과가 아직 없습니다"
+        text="금액 확인을 실행하면 상품·수량·수취인·배송지와 처리 결과, 예외 사유가 이 화면에 표시됩니다. 보필은 발주서를 저장하면 자동으로 시작합니다."
       />
     );
   }
@@ -1985,15 +2030,15 @@ function WorkerReviewPanel({
       <div className="rounded-lg border border-[#d5dae1] bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="font-semibold">서버 처리 상세</h3>
+            <h3 className="font-semibold">금액 확인 상세</h3>
             <p className="mt-1 text-sm text-slate-600">실행기 {report.workerId} · 시작 {formatDateTime(report.startedAt)} · 종료 {formatDateTime(report.finishedAt)}</p>
             {report.transport === "HTTP" ? <p className="mt-2 text-sm text-amber-900">{job.sourceSystem} HTTP 준비 결과 · 배송지는 신규 입력 · 최종 금액·결제 검증 전에는 제출 잠금</p> : null}
             <p className="mt-1 text-sm text-slate-700">
               {submissionCompleted
                 ? `${job.sourceSystem} 주문 제출 완료${report.submittedRows ? ` · ${report.submittedRows}건` : ""}`
                 : submissionInProgress
-                  ? "운영자가 승인한 실제 주문 확정을 서버가 처리하고 있습니다."
-                  : "서버는 아직 주문을 제출하지 않았습니다. 검토 수락 후 아래 주문 확정 버튼으로 별도 승인합니다."}
+                  ? "운영자가 승인한 실제 주문 확정을 회사 PC가 처리하고 있습니다."
+                  : "아직 주문을 제출하지 않았습니다. 검토 수락 후 아래 주문 확정 버튼으로 별도 승인합니다."}
             </p>
           </div>
           {alreadyReviewed ? (
@@ -2053,7 +2098,7 @@ function WorkerReviewPanel({
           <div>
             <h3 className="font-semibold text-rose-950">실제 주문 확정</h3>
             <p className="mt-1 text-sm leading-6 text-rose-900/80">
-              누르면 서버가 상품과 배송정보를 다시 검증한 뒤 {job.sourceSystem}에 실제 주문을 제출합니다.
+              누르면 회사 PC가 상품과 배송정보를 다시 검증한 뒤 {job.sourceSystem}에 실제 주문을 제출합니다.
             </p>
           </div>
           <AlertDialog>
@@ -2067,7 +2112,7 @@ function WorkerReviewPanel({
               <AlertDialogHeader>
                 <AlertDialogTitle>{job.sourceSystem} 주문 {report.totalRows}건을 실제로 확정할까요?</AlertDialogTitle>
                 <AlertDialogDescription className="leading-6">
-                  확인을 누르면 서버가 제출 잠금과 일회성 승인을 검증한 뒤 최종 주문 요청을 실행합니다. 주문번호가 생성된 뒤에는 이 페이지에서 자동 취소되지 않습니다.
+                  확인을 누르면 회사 PC가 제출 잠금과 일회성 승인을 검증한 뒤 최종 주문 요청을 실행합니다. 주문번호가 생성된 뒤에는 이 페이지에서 자동 취소되지 않습니다.
                 </AlertDialogDescription>
                 <div className="mt-3 w-full">
                   <label className="text-sm font-medium text-slate-900" htmlFor="final-approval-code">최종 승인 코드</label>
@@ -2109,8 +2154,8 @@ function WorkerReviewPanel({
       ) : (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-slate-700">
           {job.status === "REVIEWED" && (!report.canSubmit || !reportIsFresh)
-            ? "주문 확정 전 최신 서버 검증이 필요합니다. 서버 준비 요청을 다시 실행한 뒤 새 결과를 검토해 주세요."
-            : "검토 수락은 서버 준비 결과를 확인했다는 기록입니다. 같은 배송지 주문의 모든 상품이 검증되면 실제 주문 확정 버튼이 표시됩니다."}
+            ? "주문 확정 전 최신 금액 확인이 필요합니다. 금액 확인 다시 실행을 누른 뒤 새 결과를 검토해 주세요."
+            : "검토 수락은 금액 확인 결과를 확인했다는 기록입니다. 같은 배송지 주문의 모든 상품이 검증되면 실제 주문 확정 버튼이 표시됩니다."}
         </div>
       )}
     </div>
