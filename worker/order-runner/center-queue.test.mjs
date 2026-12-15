@@ -14,6 +14,7 @@ import { workerHarness } from '../../tools/helpers/order-worker-harness.mjs';
 import { prepareHttpJob } from './b2b-queue.mjs';
 import supplierData from './data/supplier-map.json' with { type: 'json' };
 import { manualDonePatch, manualDoneUndoPatch, vendorBoard } from './vendor-board.mjs';
+import { authenticatedRequest } from '../../lib/firebase-rest.mjs';
 
 const morning = '2026-11-17T00:00:00.000Z';
 function source(filename, sheet = '발주') { return { filename, sheets: [{ name: sheet, state: 'visible', rowCount: 2, headers: [] }] }; }
@@ -127,7 +128,10 @@ async function firebase(initial = {}) {
   const ast = ts.createSourceFile('adapter.ts', code, ts.ScriptTarget.Latest, true);
   const source = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join('\n').replaceAll('export ', '');
   const requests = [];
-  const context = vm.createContext({ ...core, crypto: webcrypto, Date, fetch: async (url, init = {}) => {
+  const context = vm.createContext({ ...core, crypto: webcrypto, Date, fetch: async (authenticatedUrl, init = {}) => {
+    const parsed = new URL(authenticatedUrl);
+    assert.equal(parsed.searchParams.get('auth'), 'mock-center-token');
+    const url = `${parsed.origin}${parsed.pathname}`;
     requests.push({ method: init.method || 'GET', url });
     assert.ok(url.endsWith('/order-ops.json') || url.includes('/order-ops/'), '허용된 모의 경로만 사용');
     if (url.endsWith('/order-ops.json') || url.endsWith('/order-ops/.json')) {
@@ -151,6 +155,8 @@ async function firebase(initial = {}) {
     const path = url.split('/order-ops/')[1].replace('.json', '').split('/').map(decodeURIComponent);
     return { ok: true, json: async () => path.reduce((value, key) => value?.[key], root) ?? null };
   } });
+  const user = { getIdToken: async () => 'mock-center-token' };
+  context.databaseRequest = (path, init) => authenticatedRequest('https://demo.invalid', path, init, () => user, context.fetch);
   vm.runInContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { context, requests, get root() { return root; }, get collisions() { return collisions; } };
 }

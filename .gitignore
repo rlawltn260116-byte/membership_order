@@ -49,3 +49,8 @@ next-env.d.ts
 
 # ai-collab local routing state
 .orca-routing/
+
+# 로컬 Firebase 에뮬레이터 실행 로그
+firebase-debug.log*
+database-debug.log*
+ui-debug.log*

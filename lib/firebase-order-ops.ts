@@ -1,6 +1,6 @@
 import { createJobWithCenters, updateJobWithCenters, uploadCenterEntries, createCenterOnlyJob, removeCenterRow, excludeHeldCenterEntry, deleteJobWithCenters, type CenterEntry, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
 
-const FIREBASE_DB_URL = "https://membership-7aef2-default-rtdb.firebaseio.com";
+import { databaseRequest } from './firebase-auth';
 const ROOT = "order-ops";
 
 // 기존 orderByKey().limitToLast(100) 큐와 같은 시간순 Firebase push 키를 만든다.
@@ -14,7 +14,7 @@ export function newOrderJobId(time = Date.now()) {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${FIREBASE_DB_URL}/${ROOT}/${path}.json`, {
+  const response = await databaseRequest(`${ROOT}/${path}`, {
     cache: "no-store",
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -54,14 +54,13 @@ export async function updateOrderJob(id: string, patch: Record<string, unknown>)
 // Firebase REST의 ETag 조건부 PUT은 공통 부모의 비교·교환 트랜잭션이다.
 // 예약과 작업 행을 한 번에 저장하며 412 충돌 때 최신 상태로 순수 전이를 다시 계산한다.
 async function transact(change: (root: CenterRoot) => CenterRoot) {
-  const url = `${FIREBASE_DB_URL}/${ROOT}.json`;
   for (let attempt = 0; attempt < 12; attempt++) {
-    const read = await fetch(url, { cache: 'no-store', headers: { 'X-Firebase-ETag': 'true' } });
+    const read = await databaseRequest(ROOT, { headers: { 'X-Firebase-ETag': 'true' } });
     if (!read.ok) throw new Error('센터 대기열 트랜잭션 조회에 실패했습니다.');
     const etag = read.headers.get('ETag');
     if (!etag) throw new Error('센터 대기열의 동시 변경 확인값이 없습니다. 저장하지 않았습니다.');
     const root = change((await read.json() ?? {}) as CenterRoot);
-    const write = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(root) });
+    const write = await databaseRequest(ROOT, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(root) });
     if (write.status === 412) continue;
     if (!write.ok) throw new Error('센터 대기열 트랜잭션 저장에 실패했습니다. 목록을 새로 불러오세요.');
     return root;
