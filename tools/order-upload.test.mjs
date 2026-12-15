@@ -79,7 +79,7 @@ async function screen({ centerQueue } = {}) {
   const text = element => elements(element).flatMap(value => React.Children.toArray(value.props?.children).filter(child => typeof child === 'string')).join('');
   const button = (tree, label) => elements(tree).find(element => element.type === context.Button && text(element).includes(label));
   const picker = tree => elements(tree).find(element => element.type === context.WorkbookSheetPicker);
-  return { context, render, saved, writes, button, picker };
+  return { context, render, saved, writes, button, picker, elements };
 }
 
 async function file(sheets) {
@@ -91,6 +91,48 @@ async function file(sheets) {
   }
   return new File([await book.xlsx.writeBuffer()], '20261112_직배(보필) 모의.xlsx');
 }
+
+test('주문 목록과 상세는 전체 폭으로 전환하고 새로고침은 목록을 상세로 바꾸지 않는다', async () => {
+  const app = await screen();
+  const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tree) ? tree.flatMap(nodes) : [tree, ...nodes(tree.props?.children)];
+  app.render();
+  await app.context.screenActions.handleFile(await file([['발주']]));
+  app.render();
+  await app.context.screenActions.saveJob();
+  let tree = app.render();
+  const panel = (tree, label) => nodes(tree).find(node => node.props?.['aria-label'] === label);
+  assert.equal(panel(tree, '주문 상세').props.hidden, false);
+  assert.equal(panel(tree, '주문 작업 목록').props.hidden, true);
+  app.button(tree, '← 주문 목록').props.onClick();
+  tree = app.render();
+  assert.equal(panel(tree, '주문 작업 목록').props.hidden, false);
+  assert.equal(panel(tree, '주문 상세').props.hidden, true);
+  await app.context.screenActions.loadJobs(true);
+  tree = app.render();
+  assert.equal(panel(tree, '주문 작업 목록').props.hidden, false);
+  await app.context.screenActions.openJob(app.saved[0].id);
+  tree = app.render();
+  assert.equal(panel(tree, '주문 상세').props.hidden, false);
+  const table = renderToStaticMarkup(React.createElement(app.context.ResponsiveOrderRows, { rows: app.saved[0].rows }));
+  assert.match(table, /<table/);
+  assert.match(table, /배송 메모/);
+  assert.match(table, /모의 비고/);
+  assert.equal(app.writes.length, 0);
+  app.button(tree, '← 주문 목록').props.onClick();
+  app.render();
+  app.context.getOrderJob = async () => null;
+  await app.context.screenActions.openJob('missing');
+  tree = app.render();
+  assert.equal(panel(tree, '주문 작업 목록').props.hidden, false);
+  let status = nodes(tree).find(node => node.props?.role === 'status');
+  assert.match(renderToStaticMarkup(status), /작업을 불러오지 못했습니다/);
+  assert.equal(nodes(panel(tree, '주문 상세')).includes(status), false);
+  app.context.listOrderJobs = async () => { throw Error('모의 조회 오류'); };
+  await app.context.screenActions.loadJobs();
+  tree = app.render();
+  status = nodes(tree).find(node => node.props?.role === 'status');
+  assert.match(renderToStaticMarkup(status), /작업 목록 오류/);
+});
 
 test('통합 화면은 업체별 현황판·센터 메뉴를 보존하고 수동 완료·취소 핸들러가 센터 상태도 갱신한다', async () => {
   const filename = '20261116_가상센터.xlsx', at = '2026-11-17T00:00:00.000Z';
@@ -118,8 +160,12 @@ test('통합 화면은 업체별 현황판·센터 메뉴를 보존하고 수동
   assert.equal(app.saved[0].status, 'READY');
   assert.equal(root['center-queue'].entries[entries[0].id].state, 'RESERVED');
   assert.equal(root['center-queue'].entries[entries[0].id].jobId, 'manual-center');
+  app.elements(app.render()).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('주문 관리')).props.onClick();
+  await app.context.screenActions.openJob('manual-center');
+  assert.equal(app.button(app.render(), '서버 준비 요청').props.disabled, true);
   const writes = app.writes.length;
   await app.context.screenActions.queueExecution();
+  assert.match(renderToStaticMarkup(app.render()), /서버 자동 준비 대상이 아닙니다/);
   await app.context.screenActions.queueFinalSubmission('모의 승인');
   assert.equal(app.writes.length, writes);
 });

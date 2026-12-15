@@ -1176,10 +1176,13 @@ function OverviewCard({ label, value }: { label: string; value: number }) {
 
 export default function OrderOpsApp() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const orderListRef = useRef<HTMLElement>(null);
+  const orderDetailRef = useRef<HTMLElement>(null);
   const vendorInputRef = useRef<HTMLInputElement>(null);
   const pendingVendorTarget = useRef<UploadTarget | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
+  const [showOrderDetail, setShowOrderDetail] = useState(false);
   const [previewRows, setPreviewRows] = useState<OrderRow[]>([]);
   const [uploadWorkbook, setUploadWorkbook] = useState<Workbook | null>(null);
   const [sourceWorkbook, setSourceWorkbook] = useState<SourceWorkbook | null>(null);
@@ -1199,6 +1202,9 @@ export default function OrderOpsApp() {
   const [vendorDialogKey, setVendorDialogKey] = useState<string | null>(null);
   const [vendorNotice, setVendorNotice] = useState("");
   const [vendorNoOrders, setVendorNoOrders] = useState<VendorNoOrderRecord[]>([]);
+  useEffect(() => {
+    if (viewMode === "orders") (showOrderDetail ? orderDetailRef : orderListRef).current?.focus({ preventScroll: true });
+  }, [viewMode, showOrderDetail]);
   const partsJobs = jobs.filter(job => job.orderKind === PARTS_ORDER_KIND);
   const visibleJobs = jobs.filter((job) => {
     if (job.orderKind === PARTS_ORDER_KIND) return false;
@@ -1227,17 +1233,24 @@ export default function OrderOpsApp() {
     }),
     [jobs],
   );
-  const summary = viewMode === "orders" ? orderSummary : globalSummary;
+  const summary = viewMode === "orders" && showOrderDetail ? orderSummary : globalSummary;
 
   async function openJob(id: string) {
     const generation = ++uploadGeneration.current;
-    const data = await getOrderJob(id) as Job | null;
+    let data: Job | null;
+    try {
+      data = await getOrderJob(id) as Job | null;
+    } catch (error) {
+      if (generation === uploadGeneration.current) setMessage(error instanceof Error ? error.message : "작업을 불러오지 못했습니다.");
+      return;
+    }
     if (generation !== uploadGeneration.current) return;
     if (!data) {
       setMessage("작업을 불러오지 못했습니다.");
       return;
     }
     setActiveJob(data);
+    setShowOrderDetail(true);
     hasUpload.current = false;
     setUploadTarget(null);
     setUploadWorkbook(null);
@@ -1259,8 +1272,6 @@ export default function OrderOpsApp() {
       if (activeJob) {
         const refreshedActiveJob = refreshedJobs.find((job) => job.id === activeJob.id);
         if (refreshedActiveJob) setActiveJob(refreshedActiveJob);
-      } else if (!hasUpload.current && data[0]) {
-        await openJob(String(data[0].id));
       }
     } catch (error) {
       if (!silent) setMessage(error instanceof Error ? error.message : "작업 목록 오류");
@@ -1273,6 +1284,7 @@ export default function OrderOpsApp() {
     const generation = ++uploadGeneration.current;
     hasUpload.current = true;
     setViewMode("orders");
+    setShowOrderDetail(true);
     setMessage("");
     setUploadTarget(target);
     setFilename(file.name);
@@ -1453,7 +1465,7 @@ export default function OrderOpsApp() {
       await deleteOrderJob(activeJob.id);
       ++uploadGeneration.current;
       hasUpload.current = false;
-      setActiveJob(null); setFilename(''); setPreviewRows([]);
+      setActiveJob(null); setFilename(''); setPreviewRows([]); setShowOrderDetail(false);
       setMessage('작업을 삭제하고 센터 예약 상품을 대기열로 돌렸습니다.');
       await loadJobs(true);
     } catch (error) { setMessage(error instanceof Error ? error.message : '작업 삭제 실패'); }
@@ -1593,13 +1605,13 @@ export default function OrderOpsApp() {
   const duplicateFiles = duplicateOrderFiles(activeJob ?? { filename, sourceSystem: previewRows[0]?.sourceSystem }, jobs);
 
   return (
-    <main className="ops-shell min-h-screen bg-[#e9ecf1] text-slate-900">
+    <main className={`ops-shell min-h-screen bg-[#e9ecf1] text-slate-900 ${viewMode === "orders" ? "ops-orders" : ""}`}>
       <aside className="ops-sidebar">
         <div className="flex items-center gap-3 px-3 pb-7 pt-2"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white"><ClipboardList className="h-5 w-5" /></span><span className="text-sm font-bold leading-5">Membership<span className="block text-xs font-medium text-slate-600">주문 운영</span></span></div>
         <nav className="space-y-1">
-          {appSections.map((section) => <button key={section.id} onClick={() => setViewMode(section.id)} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
+          {appSections.map((section) => <button key={section.id} onClick={() => { setViewMode(section.id); if (section.id === "orders") setShowOrderDetail(false); }} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
         </nav>
-        <OrderChannelSidebar selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); }} />
+        <OrderChannelSidebar selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); setShowOrderDetail(false); }} />
         <div className="mt-6 border-t border-[#d5dae1] px-3 pt-4 text-xs leading-5 text-slate-600">아마란스 직접 연동<span className="block text-slate-600">연결 준비 중 · 현재 엑셀 접수 지원</span></div>
       </aside>
       <div className="ops-content flex min-w-0 flex-col gap-4 p-3 sm:p-4 xl:p-5">
@@ -1650,7 +1662,7 @@ export default function OrderOpsApp() {
 
         <div>
           <div className="min-w-0 space-y-4">
-            {viewMode !== "inventory" ? <section className="grid gap-3 md:grid-cols-4">
+            {viewMode !== "inventory" ? <section className="ops-metrics grid grid-cols-2 gap-2 md:grid-cols-4">
               <MetricCard icon={<FileSpreadsheet />} label="전체 주문" value={summary.total} />
               <MetricCard icon={<CheckCircle2 />} label="검증 완료" value={summary.ready} tone="ready" />
               <MetricCard icon={<PauseCircle />} label="확인 필요" value={summary.hold} tone="hold" />
@@ -1678,20 +1690,21 @@ export default function OrderOpsApp() {
             }}
           />
         ) : viewMode === "orders" ? (
-          <section className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_minmax(420px,0.8fr)]">
-            <aside className="min-w-0 overflow-hidden rounded-2xl border border-[#d5dae1] bg-white">
-            <div className="border-b border-[#d5dae1] p-4">
+          <section className="min-w-0">
+            {message ? <div role="status" className="mb-3 rounded-lg border border-amber-200 bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{message}</div> : null}
+            <aside ref={orderListRef} tabIndex={-1} hidden={showOrderDetail} aria-label="주문 작업 목록" className="min-w-0 overflow-hidden rounded-xl border border-[#d5dae1] bg-white">
+            <div className="order-list-tools border-b border-[#d5dae1] p-3">
               <div className="flex gap-4 border-b border-slate-100 pb-3">{[{id:"all",label:"전체 주문"},{id:"pending",label:"승인·실행 대기"},{id:"completed",label:"주문 완료"}].map((filter) => <button key={filter.id} onClick={() => setJobFilter(filter.id)} className={`pb-2 text-sm ${jobFilter === filter.id ? "border-b-2 border-blue-600 font-bold text-blue-700" : "text-slate-600"}`}>{filter.label}</button>)}</div>
               <div className="relative mt-4"><Search className="absolute left-3 top-3 h-4 w-4 text-slate-600" /><Input aria-label="주문 검색" className="pl-9" placeholder="파일명, 주문번호, 상품, 수취인 검색" value={jobSearch} onChange={(event) => setJobSearch(event.target.value)} /></div>
               <p className="mt-3 text-xs text-slate-600">{selectedChannel || "전체 채널"} · {visibleJobs.length}개 작업</p>
               <select aria-label="주문 채널 필터" className="mt-3 w-full rounded-lg border border-[#d5dae1] bg-white p-2 text-sm text-slate-600 lg:hidden" value={selectedChannel || ""} onChange={(event) => setSelectedChannel(event.target.value || null)}><option value="">전체 채널</option>{orderChannelGroups.map((group) => <optgroup key={group.title} label={group.title}>{group.items.map((channel) => <option key={channel} value={channel}>{channel}</option>)}</optgroup>)}</select>
             </div>
-            <section aria-label={PARTS_ORDER_LABEL} className="border-b border-amber-200 bg-amber-50 p-4">
+            {partsJobs.length ? <section aria-label={PARTS_ORDER_LABEL} className="border-b border-amber-200 bg-amber-50 p-3">
               <h3 className="text-sm font-semibold">{PARTS_ORDER_LABEL}</h3>
               <p className="mt-1 text-xs text-amber-900">보류 · 자동 준비·제출 제외 · {partsJobs.length}개 작업</p>
               {partsJobs.map(job => <button key={job.id} className="mt-3 block w-full rounded-lg border border-amber-200 bg-white p-3 text-left text-sm" onClick={() => void openJob(job.id)}>{job.filename}<span className="mt-1 block text-xs text-slate-600">{job.totalRows}행 · 보류</span></button>)}
-            </section>
-            <div className="max-h-[760px] overflow-auto">
+            </section> : null}
+            <div className="order-job-list max-h-[60vh] overflow-auto">
               {visibleJobs.length === 0 ? (
                 <div className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-600">
                   조건에 맞는 주문 작업이 없습니다.
@@ -1702,7 +1715,11 @@ export default function OrderOpsApp() {
             </div>
             </aside>
 
-            <section className="min-w-0 overflow-hidden rounded-2xl border border-[#d5dae1] bg-white">
+            <section ref={orderDetailRef} tabIndex={-1} hidden={!showOrderDetail} aria-label="주문 상세" className="min-w-0 overflow-hidden rounded-xl border border-[#d5dae1] bg-white">
+            <div className="flex items-center gap-3 border-b border-[#d5dae1] px-3 py-2">
+              <Button size="sm" variant="outline" onClick={() => setShowOrderDetail(false)}>← 주문 목록</Button>
+              <span className="text-xs text-slate-600">목록과 상세를 전체 폭으로 표시합니다.</span>
+            </div>
             <div className="flex flex-col gap-3 border-b border-[#d5dae1] p-4 xl:flex-row xl:items-center xl:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1746,7 +1763,6 @@ export default function OrderOpsApp() {
             {!activeJob && uploadTarget ? <p className="border-b border-[#d5dae1] bg-emerald-50/60 px-4 py-3 text-sm text-emerald-900">업체 카드에서 올린 발주서: {uploadTarget.channel} · {vendorAction(uploadTarget.channel)?.label ?? uploadTarget.method} · 저장하면 이 업체 회차의 오늘 발주로 표시됩니다.</p> : null}
             {activeJob && activeAction?.manualDone ? <div className="border-b border-[#d5dae1] p-4">{vendorNotice ? <p className="mb-3 rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{vendorNotice}</p> : null}<VendorOrderActions job={activeJob} loading={loading} onNotice={setVendorNotice} onMarkDone={(job) => void markVendorOrderDone(job)} onUndoDone={(job) => void undoVendorOrderDone(job)} /></div> : null}
             {activeJob?.scheduledPreparation ? <p className="border-b border-[#d5dae1] px-4 py-3 text-sm text-slate-600">준비 예약: {formatDateTime(activeJob.scheduledPreparation.runAt)} · 접수마감: {formatDateTime(activeJob.scheduledPreparation.receiptDeadlineAt)} · 실제 제출은 검토·최종 승인 후 실행</p> : null}
-            {message ? <div className="border-b border-[#d5dae1] bg-[#fff8e6] px-4 py-3 text-sm text-slate-800">{message}</div> : null}
 
             <Tabs defaultValue="rows" className="p-4">
               <TabsList>
@@ -2767,7 +2783,7 @@ function EmptyPanel({ title, text }: { title: string; text: string }) {
 
 function OrderTable({ rows }: { rows: OrderRow[] }) {
   return (
-    <div className="overflow-hidden rounded-md border border-[#d5dae1]">
+    <div className="order-rows-table rounded-md border border-[#d5dae1]">
       <Table>
         <TableHeader>
           <TableRow>
@@ -2779,6 +2795,7 @@ function OrderTable({ rows }: { rows: OrderRow[] }) {
             <TableHead>수량</TableHead>
             <TableHead>수취인</TableHead>
             <TableHead>배송지</TableHead>
+            <TableHead>배송 메모</TableHead>
             <TableHead>사유</TableHead>
           </TableRow>
         </TableHeader>
@@ -2805,6 +2822,7 @@ function OrderTable({ rows }: { rows: OrderRow[] }) {
               <TableCell className="max-w-[260px] whitespace-normal">
                 {row.address} {row.addressDetail}
               </TableCell>
+              <TableCell className="max-w-[200px] whitespace-normal">{row.memo || "-"}</TableCell>
               <TableCell className="max-w-[260px] whitespace-normal text-slate-700">
                 {row.reason || "주문 전 검증 통과"}
               </TableCell>
@@ -2881,6 +2899,7 @@ function OrderRowsPanel({ rows }: { rows: OrderRow[] }) {
           보류 {counts.hold}건 · 사유별로 묶어 맨 위에 표시합니다. 정상 행과 섞이지 않게 나눴습니다.
         </p>
       ) : null}
+      <div role="region" aria-label="주문 행 표" tabIndex={0} className="order-rows-scroll space-y-3 md:max-h-[55vh] md:overflow-auto">
       {sections.length === 0 ? <p className="text-sm text-slate-600">이 보기에 해당하는 행이 없습니다.</p> : null}
       {sections.map((section) => (
         <section
@@ -2896,14 +2915,22 @@ function OrderRowsPanel({ rows }: { rows: OrderRow[] }) {
             ? section.groups.map((group) => (
                 <div key={group.label} className="space-y-3">
                   <p className="text-sm font-semibold text-amber-900">사유: {group.label} · {group.rows.length}건</p>
-                  {group.rows.map((row, index) => <OrderRowCard key={`${group.label}-${row.lineNo}-${index}`} row={row} />)}
+                  <ResponsiveOrderRows rows={group.rows} />
                 </div>
               ))
-            : section.rows.map((row, index) => <OrderRowCard key={`${section.key}-${row.lineNo}-${index}`} row={row} />)}
+            : <ResponsiveOrderRows rows={section.rows} />}
         </section>
       ))}
+      </div>
     </div>
   );
+}
+
+function ResponsiveOrderRows({ rows }: { rows: OrderRow[] }) {
+  return <>
+    <div className="hidden md:block"><OrderTable rows={rows} /></div>
+    <div className="space-y-2 md:hidden">{rows.map((row, index) => <OrderRowCard key={`${row.lineNo}-${index}`} row={row} />)}</div>
+  </>;
 }
 
 function EmptyState() {

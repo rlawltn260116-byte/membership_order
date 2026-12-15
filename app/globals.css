@@ -16,6 +16,24 @@
 .ops-shell table td { padding-top: 9px; padding-bottom: 9px; }
 .ops-shell button { cursor: pointer; }
 .ops-shell button:disabled { cursor: not-allowed; }
+.ops-orders .ops-content { max-width: none; gap: 12px; }
+.ops-orders .ops-content > header h1 { font-size: 24px; }
+.ops-orders .ops-content > header p { margin-top: 4px; }
+.ops-orders .ops-metrics > div { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-radius: 10px; }
+.ops-orders .ops-metrics > div > div:first-child { gap: 10px; }
+.ops-orders .ops-metrics > div > div:first-child > span:last-child { width: 28px; height: 28px; }
+.ops-orders .ops-metrics > div > div:last-child { margin-top: 0; font-size: 22px; }
+.ops-orders .order-list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.ops-orders .order-list-tools > div:first-child { padding-bottom: 0; border-bottom: 0; }
+.ops-orders .order-list-tools > div:nth-child(2) { flex: 1 1 260px; margin-top: 0; }
+.ops-orders .order-list-tools > p { margin-top: 0; }
+.ops-orders .order-job-list td:first-child { max-width: none; }
+.ops-orders .order-job-list td:first-child button { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.ops-orders .order-job-list td:first-child button > span:first-child { display: block; overflow-wrap: anywhere; line-height: 1.5; }
+.ops-orders .order-job-list td:first-child button > span:last-child { margin-top: 0; font-size: 12px; }
+.order-rows-table > [data-slot="table-container"] { overflow: visible; }
+.order-rows-table th { position: sticky; top: 0; z-index: 1; }
+.order-rows-table td { vertical-align: top; }
 @media (max-width: 1023px) {
   .ops-sidebar { position: static; width: auto; max-height: none; padding: 12px; border-right: none; border-bottom: 1px solid #e5e7eb; }
   .ops-sidebar nav { display: flex; overflow-x: auto; gap: 4px; }
