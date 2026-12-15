@@ -30,7 +30,7 @@ test('기존 5건 보류 유형을 고객정보 없이 재현하고 정확히 �
     const plan = planOrders(input(address, data));
     assert.equal(plan.rows[0].status, 'READY', label);
     assert.equal(plan.rows[0].recipient.address, result.roadAddress, label);
-    assert.equal(plan.rows[0].recipient.detail, result.detail, label);
+    assert.equal(plan.rows[0].recipient.detail, result.detail || '-', label); // 보필 나머지 주소 필수(12-15)
     assert.equal(plan.rows[0].recipient.memo, '모의 비고', label);
   }
 });

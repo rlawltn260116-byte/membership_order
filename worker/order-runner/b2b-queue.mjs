@@ -67,7 +67,8 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
         let event;
         try { event = JSON.parse(line); } catch { fail(); return; }
         if (event.event === "submitted") {
-          submitted?.({ state: event.state, orderNumber: event.orderNumber });
+          submitted?.({ state: event.state, orderNumber: event.orderNumber,
+            ...(typeof event.diag === "string" && /^[^\d@]{1,80}$/.test(event.diag) ? { diag: event.diag } : {}) });
           submitted = null;
         } else if (event.event === "prepared" && !prepared) {
           const expected = groups.flatMap((g) => g.rows).map((r) => r.lineNo);

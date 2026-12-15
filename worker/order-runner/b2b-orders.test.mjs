@@ -621,3 +621,13 @@ test("준비 실패 행 결과에는 Firebase가 거부하는 undefined 필드�
   const hasUndefined = (value) => value === undefined || (value && typeof value === "object" && Object.values(value).some(hasUndefined));
   assert.equal(hasUndefined(result), false, JSON.stringify(result));
 });
+
+test("보필 나머지 주소가 비면 '-'로 채우고 입력값이 있으면 그대로 쓴다", () => {
+  const empty = planOrders(job([row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10", addressDetail: "" })])).rows[0];
+  assert.equal(empty.recipient.detail, "-");
+  assert.equal(empty.recipient.address, "시험로 1");
+  const filled = planOrders(job([row({ sourceSystem: "보필", productName: "안전손잡이 BFSH10" })])).rows[0];
+  assert.equal(filled.recipient.detail, "1층");
+  const eroum = planOrders(job([row({ addressDetail: "" })])).rows[0];
+  assert.equal(eroum.recipient.detail, "");
+});

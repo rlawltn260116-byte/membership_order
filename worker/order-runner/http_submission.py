@@ -67,10 +67,11 @@ def confirm_bofeel_result(session, number, before, transport=None):
     end = read_bofeel_result(session, '/order/order_end.php?orderNo=' + number, transport)
     # 사이트 완료 페이지의 번호와 내역의 새 번호 한 개를 함께 대조한다.
     if not re.search(r'(?<!\d)' + re.escape(number) + r'(?!\d)', Document(end).root.text()):
-        return {'state': 'UNKNOWN'}
+        return {'state': 'UNKNOWN', 'diag': 'CONFIRM_END_MISSING'}
     after = parse_order_numbers('bofeel', read_bofeel_result(session, '/mypage/order_list.php', transport))
-    if number in before or after - before != {number}:
-        return {'state': 'UNKNOWN'}
+    # 같은 계정으로 다른 사람이 동시에 주문할 수 있다. 이번 번호가 새로 생겼는지만 본다.
+    if number in before or number not in after:
+        return {'state': 'UNKNOWN', 'diag': 'CONFIRM_LIST_MISSING'}
     session.get_cart().require_empty()
     return {'state': 'SUBMITTED', 'orderNumber': number}
 
@@ -181,7 +182,7 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
         with response:
             # 리다이렉트를 따르거나 주문내역의 최신 번호를 이번 주문이라고 추측하지 않는다.
             if response.code != 200:
-                return {'state': 'UNKNOWN'}
+                return {'state': 'UNKNOWN', 'diag': 'HTTP_' + str(int(response.code))}
             raw = response.read()
             if response.headers.get('Content-Encoding', '').lower() == 'gzip':
                 raw = gzip.decompress(raw)
@@ -194,6 +195,23 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
                 redirected = bofeel_end_redirect(text)
                 if redirected:
                     return confirm_bofeel_result(session, redirected, before, transport)
-            return {'state': 'UNKNOWN'}
-    except Exception:
-        return {'state': 'UNKNOWN'}
+            return {'state': 'UNKNOWN', 'diag': response_diag(text)}
+    except Exception as error:
+        return {'state': 'UNKNOWN', 'diag': 'EXC_' + type(error).__name__[:30]}
+
+
+def safe_text(value, limit=60):
+    """진단 문구에서 숫자·메일 주소 기호를 지워 고객정보가 남지 않게 한다."""
+    value = re.sub(r'[\d@]+', '', re.sub(r'\s+', ' ', str(value))).strip()
+    return value[:limit]
+
+
+def response_diag(text):
+    alert = re.search(r'alert\s*\(\s*[\'"](.*?)[\'"]\s*\)', text, re.S)
+    if alert:
+        return 'ALERT:' + safe_text(alert.group(1).replace('\\n', ' '))
+    if not text.strip():
+        return 'EMPTY_RESPONSE'
+    # 본문에는 수취인 정보가 있을 수 있어 길이와 제목만 남긴다.
+    title = re.search(r'<title[^>]*>(.*?)</title>', text, re.S | re.I)
+    return 'NO_END_REDIRECT:len' + str(len(text) // 1000) + 'k' + (':' + safe_text(title.group(1), 30) if title else '')

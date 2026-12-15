@@ -121,6 +121,8 @@ export function normalizeRow(row, job, index) {
       postcode = resolved.postcode;
     }
   }
+  // 보필 주문서는 나머지 주소가 필수다(12-15 사이트 거절 "필수항목: 나머지 주소"). 전체 주소는 그대로 두고 빈 칸만 "-"로 채운다.
+  if (vendor === "bofeel" && !detail) detail = "-";
   const lineNo = row.lineNo ?? index + 1;
   const sourceLineNo = row.centerQueueId ? row.sourceLineNo : lineNo;
   const quantity = String(row.quantity ?? row["주문수량"] ?? "").trim();
@@ -285,14 +287,16 @@ export async function submitOnePrepared({ job, prepared, groupIndex = 0, env = p
   const requestId = job.dashboardReview.submissionRequestId + (plan.groups.length > 1 ? `-group-${groupIndex + 1}` : "");
   if (!await reserveLedger(requestId, keys.length === 1 ? keys[0] : keys)) return { state: "HOLD", reason: "일회성 원장을 예약하지 못했거나 이미 사용한 행입니다." };
   for (const row of rows) if (!await lockRow(row.lineNo)) return { state: "HOLD", reason: "행 제출 잠금이 있거나 결과 확인이 필요합니다." };
+  let diag = "";
   try {
     const result = await transport();
+    if (typeof result?.diag === "string" && /^[^\d@]{1,80}$/.test(result.diag)) diag = result.diag;
     if (result?.state !== "SUBMITTED" || !/^[A-Za-z0-9-]{8,40}$/.test(result.orderNumber ?? "")) throw new Error("UNKNOWN");
     const value = { state: "SUBMITTED", orderNumber: result.orderNumber, submittedAt: new Date().toISOString() };
     for (const row of rows) await record(row.lineNo, value);
     return value;
   } catch {
-    const value = { state: "UNKNOWN", reason: "제출 결과가 불명확합니다. 주문내역을 확인하기 전에는 재시도하지 마세요." };
+    const value = { state: "UNKNOWN", reason: "제출 결과가 불명확합니다. 주문내역을 확인하기 전에는 재시도하지 마세요." + (diag ? ` [${diag}]` : "") };
     for (const row of rows) await record(row.lineNo, value).catch(() => undefined);
     return value;
   }

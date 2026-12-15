@@ -87,7 +87,7 @@ class SubmissionTests(unittest.TestCase):
             send = Mock(side_effect=[response(history(OLD)), outcome])
             session = bofeel_session()
             self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True,
-                environ=ENV, transport=send), {'state': 'UNKNOWN'})
+                environ=ENV, transport=send)['state'], 'UNKNOWN')
             self.assertTrue(session.submission_attempted)
             self.assertEqual(send.call_count, 2)
 
@@ -139,16 +139,28 @@ class SubmissionTests(unittest.TestCase):
     def test_confirmation_failure_or_unexpected_new_order_is_unknown_without_retry(self):
         for end, after in [('로그아웃 다른 번호', history(OLD, NUMBER)),
                            ('로그아웃 ' + NUMBER, history(OLD)),
-                           ('로그아웃 ' + NUMBER, history(OLD, NUMBER, '20261111000002')),
                            ('로그인 필요 ' + NUMBER, history(OLD, NUMBER))]:
             session = bofeel_session()
             sent = submission_transport('주문 완료 주문번호: ' + NUMBER, end=end, after=after)
-            self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent), {'state': 'UNKNOWN'})
+            self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)['state'], 'UNKNOWN')
             self.assertEqual(sum(call.args[0].get_method() == 'POST' for call in sent.call_args_list), 1)
         session = bofeel_session()
         session.get_cart.side_effect = LoginError('모의 빈 장바구니 대조 실패')
         sent = submission_transport('주문 완료 주문번호: ' + NUMBER)
-        self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent), {'state': 'UNKNOWN'})
+        self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)['state'], 'UNKNOWN')
+
+    def test_concurrent_other_order_does_not_hide_this_order(self):
+        # 같은 계정의 다른 사람 주문이 동시에 생겨도 이번 번호가 새로 생겼으면 접수로 본다.
+        session = bofeel_session()
+        sent = submission_transport('주문 완료 주문번호: ' + NUMBER, end='로그아웃 ' + NUMBER, after=history(OLD, NUMBER, '20261111000002'))
+        self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent), {'state': 'SUBMITTED', 'orderNumber': NUMBER})
+
+    def test_unknown_diag_has_no_digits_or_mail(self):
+        from http_submission import response_diag
+        for text in ("<script>alert('수취인 홍길동 010-1234-5678 a@b.c 오류');</script>", '', '<title>주문서 123</title><p>서울시 1번지</p>'):
+            diag = response_diag(text)
+            self.assertFalse(any(ch.isdigit() or ch == '@' for ch in diag.split(':len')[0] + diag.split('k', 1)[-1]))
+            self.assertLessEqual(len(diag), 80)
 
     def test_history_failure_before_post_keeps_submission_unattempted(self):
         for text in ('로그인 필요', '로그아웃 내역 구조 변경'):
