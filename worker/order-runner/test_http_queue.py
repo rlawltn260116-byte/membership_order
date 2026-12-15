@@ -346,6 +346,24 @@ class QueueTests(unittest.TestCase):
             with self.assertRaises(LoginError): session.catalog_object(mapping)
             read.assert_called_once()
 
+    def test_bofeel_same_option_in_other_group_reuses_first_lookup(self):
+        session = QueueSession('bofeel')
+        session.authenticated = True
+        session.approved_bofeel_items = [('1000000576', '4677')]
+        body = json.dumps({'nextOption': ['1개 ~ 2개'], 'optionSellFl': ['y']}).encode()
+        response = Mock(code=200, headers=Mock(get=Mock(return_value=''), get_content_charset=Mock(return_value='utf-8')))
+        response.read.return_value = body
+        response.__enter__ = Mock(return_value=response); response.__exit__ = Mock(return_value=False)
+        session.opener = Mock(open=Mock(return_value=response))
+        with patch('http_queue.time.sleep'):
+            first = session.bofeel_option('1000000576', ['파스텔블루'], 'n')
+            first['nextOption'].append('변조')
+            second = session.bofeel_option('1000000576', ['파스텔블루'], 'n')
+        self.assertEqual(second['nextOption'], ['1개 ~ 2개'])
+        self.assertEqual(session.opener.open.call_count, 1)
+        self.assertEqual(session.catalog_count, 1)
+        with self.assertRaises(LoginError): session.bofeel_option('1000000576', [], 'n')
+
 
 if __name__ == '__main__':
     unittest.main()

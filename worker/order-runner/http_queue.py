@@ -37,6 +37,7 @@ class QueueSession(PreparationSession):
         super().__init__(vendor)
         self.catalog_count = 0
         self.catalog_time = 0
+        self.option_cache = {}
 
     def read_amount(self, path, fields):
         return quote_request(self, path, fields)
@@ -46,7 +47,12 @@ class QueueSession(PreparationSession):
         if self.vendor != 'bofeel' or not self.authenticated or not any(p == product_id for p, _ in self.approved_bofeel_items):
             raise LoginError('옵션 조회 승인 상품 미확인')
         key = ('option', product_id, tuple(selected))
-        if key in self.read_once or self.catalog_count >= 60 or not 1 <= len(selected) <= 2:
+        if not 1 <= len(selected) <= 2:
+            raise LoginError('옵션 조회 중복·한도 초과')
+        # 다른 배송지 묶음에 같은 상품·옵션이 있으면 사이트에 다시 묻지 않고 앞의 조회 결과를 쓴다.
+        if key in self.option_cache:
+            return json.loads(self.option_cache[key])
+        if key in self.read_once or self.catalog_count >= 60:
             raise LoginError('옵션 조회 중복·한도 초과')
         time.sleep(max(0, 1 - (time.monotonic() - self.catalog_time)))
         self.catalog_time = time.monotonic(); self.catalog_count += 1; self.read_once.add(key)
@@ -65,6 +71,7 @@ class QueueSession(PreparationSession):
             check_stop_signal(text)
             data = json.loads(text)
             if not isinstance(data, dict): raise LoginError('옵션 조회 구조 변경')
+            self.option_cache[key] = text
             return data
 
     def catalog_object(self, mapping):
