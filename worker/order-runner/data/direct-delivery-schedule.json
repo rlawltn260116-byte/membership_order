@@ -15,8 +15,8 @@
     {"vendor": "유광정밀", "orderDeadline": "10:30", "receiptDeadline": "11:00", "method": "팩스", "statementChannel": "팩스", "displayName": "유광정밀"} ,
     {"vendor": "엠씨텍", "orderDeadline": "11:30", "receiptDeadline": "12:00", "method": "이메일", "statementChannel": "이메일", "displayName": "엠씨텍"} ,
     {"vendor": "안앤락", "round": "오전", "itemRoundGroups": [3], "orderDeadline": "11:30", "receiptDeadline": "12:00", "method": "이메일", "statementChannel": "이메일", "displayName": "안앤락_오전"} ,
-    {"vendor": "해올", "method": "미정", "note": "발주 방식 확인 전 실행 금지", "displayName": "해올", "orderDeadline": "11:30", "receiptDeadline": "12:00"} ,
-    {"vendor": "남양금속", "method": "미정", "note": "발주 방식 확인 전 실행 금지", "displayName": "남양금속", "orderDeadline": "11:30", "receiptDeadline": "12:00"} ,
+    {"vendor": "해올", "method": "카톡", "displayName": "해올", "orderDeadline": "11:30", "receiptDeadline": "12:00"} ,
+    {"vendor": "남양금속", "method": "카톡", "displayName": "남양금속", "orderDeadline": "11:30", "receiptDeadline": "12:00"} ,
     {"vendor": "베스타", "orderDeadline": "13:00", "receiptDeadline": "13:30", "method": "카톡친구", "note": "세원케어", "statementChannel": "이메일", "displayName": "베스타(세원케어)"} ,
     {"vendor": "아이비", "orderDeadline": "13:00", "receiptDeadline": "13:30", "method": "카톡", "statementChannel": "카톡", "displayName": "아이비"} ,
     {"vendor": "코지디자인", "orderDeadline": "13:00", "receiptDeadline": "13:30", "method": "카톡", "note": "카톡 텍스트로", "statementChannel": "카톡", "displayName": "코지디자인"} ,
@@ -35,11 +35,11 @@
     {"vendor": "코리아케어서프라이", "orderDeadline": "14:30", "receiptDeadline": "15:00", "method": "이메일", "statementChannel": "이메일", "displayName": "코리아케어서프라이, 와이씨비"} ,
     {"vendor": "대성홈테크", "orderDeadline": "14:30", "receiptDeadline": "15:00", "method": "카톡", "statementChannel": "카톡", "displayName": "대성홈테크"} ,
     {"vendor": "에이엠이", "orderDeadline": "14:30", "receiptDeadline": "15:00", "method": "ERP", "url": "https://c-portal.ecount.com/", "statementChannel": "ERP", "displayName": "에이엠이"} ,
-    {"vendor": "코지케어", "method": "미정", "note": "발주 방식 확인 전 실행 금지", "displayName": "코지케어", "orderDeadline": "14:30", "receiptDeadline": "15:00"} ,
-    {"vendor": "사과나무", "method": "미정", "note": "발주 방식 확인 전 실행 금지", "displayName": "사과나무", "orderDeadline": "14:30", "receiptDeadline": "15:00", "appChannel": "사과나무코퍼레이션"} ,
+    {"vendor": "코지케어", "method": "카톡", "displayName": "코지케어", "orderDeadline": "14:30", "receiptDeadline": "15:00"} ,
+    {"vendor": "사과나무", "method": "카톡", "displayName": "사과나무", "orderDeadline": "14:30", "receiptDeadline": "15:00", "appChannel": "사과나무코퍼레이션"} ,
     {"vendor": "삼원스카이", "orderDeadline": "15:00", "receiptDeadline": "15:30", "method": "이메일", "note": "발주 접수 시 외부메일로 보낼 것", "statementChannel": "이메일", "displayName": "삼원스카이"} ,
     {"vendor": "건강홈케어", "orderDeadline": "15:00", "receiptDeadline": "15:30", "method": "이메일", "note": "발주 접수 시 외부메일로 보낼 것", "statementChannel": "이메일", "displayName": "건강홈케어"} ,
     {"vendor": "보림제작소", "orderDeadline": "15:00", "receiptDeadline": "15:30", "method": "카톡", "statementChannel": "카톡", "displayName": "보림제작소"} ,
-    {"vendor": "영화의료기", "method": "미정", "note": "발주 방식 확인 전 실행 금지", "displayName": "영화의료기", "orderDeadline": "15:00", "receiptDeadline": "15:30"}
+    {"vendor": "영화의료기", "method": "카톡", "displayName": "영화의료기", "orderDeadline": "15:00", "receiptDeadline": "15:30"}
   ]
 }

@@ -60,7 +60,7 @@ test("최신 시간표 36행과 카톡 업체의 마감 표시 및 예약 정보
   const deadlines = deliverySchedule.map((entry) => entry.orderDeadline);
   assert.deepEqual(deadlines, [...deadlines].sort());
   const chatChannels = orderChannelGroups.find((group) => group.title === "카톡 주문").items;
-  assert.deepEqual(chatChannels, ["선인케어", "현대메딕스", "포에버헬스케어", "베스타", "아이비", "코지디자인", "포웰", "엘에스케이화인텍스", "미키코리아", "미키코리아메디칼", "그레이스케일", "대성홈테크", "보림제작소"]);
+  assert.deepEqual(chatChannels, ["선인케어", "현대메딕스", "포에버헬스케어", "해올", "남양금속", "베스타", "아이비", "코지디자인", "포웰", "엘에스케이화인텍스", "미키코리아", "미키코리아메디칼", "그레이스케일", "대성홈테크", "코지케어", "사과나무코퍼레이션", "보림제작소", "영화의료기"]);
   for (const group of orderChannelGroups) {
     const methods = {"B2B몰 주문": ["B2B몰"], "ERP 주문": ["ERP"], "메일 주문": ["이메일"], "팩스 주문": ["팩스"], "카톡 주문": ["카톡", "카톡친구"], "발주 방식 미정": ["미정"]}[group.title];
     assert.deepEqual(group.items, [...new Set(deliverySchedule.filter((entry) => methods.includes(entry.method)).map((entry) => entry.channel))]);

@@ -175,12 +175,12 @@ test('센터 공통 양식은 행별로 발주처·센터 수취인을 판정하
   const unknown = supplierData.records.find(row => row.supplier === '사과나무코퍼레이션').model;
   const { root, prepared } = await fixture(['BFSH10', 'DYJ-03', unknown, '모의 미분류 캡']);
   assert.deepEqual(prepared.map(entry => entry.supplier), ['보필', '티에이치케이컴퍼니', '사과나무코퍼레이션', '부품 주문(발주처 미정)']);
-  assert.deepEqual(prepared.map(entry => entry.channel), ['보필', '이로움', null, null]);
+  assert.deepEqual(prepared.map(entry => entry.channel), ['보필', '이로움', '사과나무코퍼레이션', null]);
   assert.ok(prepared.every(entry => entry.row.recipientName === '모의센터'));
   assert.equal(root.jobs.parts.status, 'HOLD');
   assert.equal(root.jobs.parts.orderKind, 'UNASSIGNED_PARTS');
   assert.equal(root.jobs.parts.rows.length, 1);
-  assert.equal(core.centerDeadline('사과나무코퍼레이션').label, '발주 시각·방식 미정');
+  assert.equal(core.centerDeadline('에이블라이크').label, '발주 시각·방식 미정');
   assert.equal(core.centerDeadline('에이블라이크').channel, null);
 });
 
