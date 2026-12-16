@@ -44,7 +44,7 @@ test('이로움과 안앤락은 품목 회차별 첫 작업에만 합치고 표 
   const { root, prepared } = await fixture(['SPORTY', 'DYJ-03', 'DBW6', 'SM-DUB-002', 'GC-R10', '지팡이 나래-4000 / 와인', '지팡이 ISA / 와인']);
   for (const [id, channel, key, count] of [
     ['morning', '이로움', '이로움|10:00', 1], ['afternoon', 'THK', '이로움|14:00', 1],
-    ['a', '안앤락', '안앤락|11:30', 1], ['b', '안앤락', '안앤락|13:00', 2], ['c', '안앤락', '안앤락|13:30', 1],
+    ['a', '안앤락', '안앤락|11:30', 1], ['b', '안앤락', '안앤락|14:30', 3],
   ]) {
     core.createJobWithCenters(root, id, { ...manufacturer(channel), scheduleKey: key }, morning);
     assert.equal(root.jobs[id].rows.filter(row => row.centerQueueId).length, count, id);
@@ -55,6 +55,16 @@ test('이로움과 안앤락은 품목 회차별 첫 작업에만 합치고 표 
   const unknown = core.centerQueueGroups(root, new Date(morning)).find(group => group.deadline.label.startsWith('회차 확인 필요'));
   assert.ok(unknown); assert.equal(unknown.alert, false); assert.equal(unknown.deadline.channel, null);
   assert.throws(() => core.createCenterOnlyJob(root, 'unknown', '티에이치케이컴퍼니', morning), /검증 완료된 대기/);
+});
+
+test('이전 오후 회차 첫 작업과 삭제 이력도 통합 오후 회차의 중복 합치기를 막는다', async () => {
+  for (const previousKey of ['안앤락|13:00', '안앤락|13:30']) {
+    const { root } = await fixture(['SM-DUB-002']);
+    const historyKey = `2026-11-17_${encodeURIComponent(previousKey)}`;
+    root['center-queue'].firstJobs = { [historyKey]: 'deleted' };
+    core.createJobWithCenters(root, 'next', { ...manufacturer('안앤락'), scheduleKey: '안앤락|14:30' }, morning);
+    assert.equal(root.jobs.next.rows.length, 1);
+  }
 });
 
 test('회차별 마감 30분 전 경계·첫 작업·주말과 단독 작업의 회차 선택을 지킨다', async () => {
@@ -74,7 +84,7 @@ test('회차별 마감 30분 전 경계·첫 작업·주말과 단독 작업의 
   assert.equal(both.jobs.only.rows.length, 1);
 });
 
-test('추가 확정 네 품목은 오전에 붙지 않고 이로움 오후·안앤락 13:30 첫 작업에만 붙는다', async () => {
+test('추가 확정 네 품목은 오전에 붙지 않고 이로움 오후·안앤락 오후 첫 작업에만 붙는다', async () => {
   const products = ['욕창예방방석 CD-07', '지팡이 SS / 와인', '지팡이 BS / 브라운', '미끄럼방지매트 바이오스타 논슬립매트 3'];
   const { root } = await fixture(products);
   core.createJobWithCenters(root, 'morning', { ...manufacturer('이로움'), scheduleKey: '이로움|10:00' }, morning);
@@ -82,10 +92,10 @@ test('추가 확정 네 품목은 오전에 붙지 않고 이로움 오후·안�
   const groups = core.centerQueueGroups(root, new Date('2026-11-17T04:30:00Z'));
   assert.equal(groups.find(g => g.scheduleKey === '이로움|14:00').entries.length, 3);
   assert.equal(groups.find(g => g.scheduleKey === '이로움|14:00').alert, false);
-  assert.equal(groups.find(g => g.scheduleKey === '안앤락|13:30').alert, true);
+  assert.equal(groups.find(g => g.scheduleKey === '안앤락|14:30').alert, false);
   core.createJobWithCenters(root, 'afternoon', { ...manufacturer('이로움'), scheduleKey: '이로움|14:00' }, morning);
   assert.deepEqual(root.jobs.afternoon.rows.filter(row => row.centerQueueId).map(row => row.productName), products.slice(0, 3));
-  core.createJobWithCenters(root, 'cane', { ...manufacturer('안앤락'), scheduleKey: '안앤락|13:30' }, morning);
+  core.createJobWithCenters(root, 'cane', { ...manufacturer('안앤락'), scheduleKey: '안앤락|14:30' }, morning);
   assert.equal(root.jobs.cane.rows[1].productName, products[3]);
   assert.ok(Object.values(root['center-queue'].entries).every(entry => entry.state === 'RESERVED'));
 });
@@ -320,8 +330,8 @@ test('실제 제출 완료 증거만 완료로 전환하고 UNKNOWN·실행 중�
 
 test('접수마감 30분 전 알림과 센터만 작업 생성, 시간표 미정은 표시만 한다', async () => {
   const { root } = await fixture(['BFSH10']);
-  assert.equal(core.centerQueueGroups(root, new Date('2026-11-16T23:59:59Z'))[0].alert, false);
-  assert.equal(core.centerQueueGroups(root, new Date(morning))[0].alert, true);
+  assert.equal(core.centerQueueGroups(root, new Date('2026-11-17T00:29:59Z'))[0].alert, false);
+  assert.equal(core.centerQueueGroups(root, new Date('2026-11-17T00:30:00Z'))[0].alert, true);
   const db = await firebase(root);
   const id = await db.context.makeCenterOnlyJob('보필');
   assert.equal(db.root.jobs[id].orderOrigin, 'CENTER_ONLY');
@@ -466,11 +476,11 @@ test('수동 완료 접점은 자동 B2B 승인·제출 우회와 업체·회차
   core.createJobWithCenters(automated.root, 'auto', manufacturer(), morning);
   const autoDb = await firebase(automated.root);
   await assert.rejects(autoDb.context.updateOrderJob('auto', { vendorOrderDone: {
-    doneAt: morning, doneByName: '모의 담당자', method: 'B2B몰', scheduleKey: '보필|09:00', previousStatus: 'READY',
+    doneAt: morning, doneByName: '모의 담당자', method: 'B2B몰', scheduleKey: '보필|09:30', previousStatus: 'READY',
   } }), /수동 완료 기록/);
   await assert.rejects(autoDb.context.updateOrderJob('auto', { 'vendorOrderDone/doneAt': morning }), /수동 완료 기록/);
   await assert.rejects(autoDb.context.updateOrderJob('auto', { status: 'COMPLETED', vendorOrderDone: {
-    doneAt: morning, doneByName: '모의 담당자', method: 'B2B몰', scheduleKey: '보필|09:00', previousStatus: 'READY',
+    doneAt: morning, doneByName: '모의 담당자', method: 'B2B몰', scheduleKey: '보필|09:30', previousStatus: 'READY',
   } }), /수동 완료 표시/);
   assert.equal(autoDb.root['center-queue'].entries[automated.prepared[0].id].state, 'RESERVED');
   const record = { supplier: '안앤락', model: 'DBW6' };

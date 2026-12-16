@@ -4,9 +4,9 @@ import { itemRounds, itemRound, itemRoundScheduleDifferences } from './item-roun
 import { classifyOrderRow } from './order-classification.mjs';
 import { supplierChannel } from './center-queue.mjs';
 
-test('사용자 표 6구분의 모든 모델·품명·옵션은 5개 시간표 회차와 마감에 일치한다', () => {
+test('사용자 표 6구분의 모든 모델·품명·옵션은 4개 시간표 회차와 마감에 일치한다', () => {
   assert.equal(itemRounds.length, 6);
-  assert.equal(new Set(itemRounds.map(row => row.scheduleKey)).size, 5);
+  assert.equal(new Set(itemRounds.map(row => row.scheduleKey)).size, 4);
   assert.deepEqual(itemRoundScheduleDifferences(), []);
   for (const round of itemRounds) for (const item of round.items) {
     for (const name of [item.model, item.name]) for (const option of item.options || ['']) {
@@ -32,7 +32,7 @@ test('추가 확정 네 품목과 지팡이의 색상·색상 미기재도 승�
     assert.equal(itemRound('이로움', name)?.scheduleKey, '이로움|14:00', name);
     assert.equal(classifyOrderRow({ productName: name }).supplier, '티에이치케이컴퍼니', name);
   }
-  assert.equal(itemRound('안앤락', '미끄럼방지매트 바이오스타 논슬립매트 3')?.scheduleKey, '안앤락|13:30');
+  assert.equal(itemRound('안앤락', '미끄럼방지매트 바이오스타 논슬립매트 3')?.scheduleKey, '안앤락|14:30');
   assert.equal(classifyOrderRow({ productName: '미끄럼방지매트 바이오스타 논슬립매트 3' }).supplier, '안앤락');
   for (const name of ['지팡이 SS 부품', '지팡이 BS 부품', 'SS 고무패킹', 'CD-070', '바이오스타 논슬립매트 30'])
     assert.equal(itemRound('이로움', name), null, name);

@@ -1,5 +1,5 @@
 {
-  "source": "사용자 제공 아마란스 소분류별 품목·마감 표 (2026-11-17) 및 사용자 추가 확정(2026-11-17)",
+  "source": "사용자 제공 아마란스 소분류별 품목·마감 표 (2026-11-17) 및 사용자 추가 확정(2026-11-17) 및 최신 시간표(2026-12-16): 안앤락 오전·오후 통합",
   "deadlineMeaning": {
     "orderDeadline": "사내 주문 마감",
     "receiptDeadline": "업체 발주 마감"
@@ -145,7 +145,7 @@
       "group": 3,
       "subcategory": "직배(안앤락-1130)",
       "channel": "안앤락",
-      "round": "11:30",
+      "round": "오전",
       "scheduleKey": "안앤락|11:30",
       "orderDeadline": "11:30",
       "receiptDeadline": "12:00",
@@ -164,10 +164,10 @@
       "group": 4,
       "subcategory": "직배 (안앤락-13시)",
       "channel": "안앤락",
-      "round": "13:00",
-      "scheduleKey": "안앤락|13:00",
-      "orderDeadline": "13:00",
-      "receiptDeadline": "13:30",
+      "round": "오후",
+      "scheduleKey": "안앤락|14:30",
+      "orderDeadline": "14:30",
+      "receiptDeadline": "15:00",
       "items": [
         {
           "model": "SM-DUB-002",
@@ -179,10 +179,10 @@
       "group": 5,
       "subcategory": "직배(안앤락-보행기)",
       "channel": "안앤락",
-      "round": "13:00",
-      "scheduleKey": "안앤락|13:00",
-      "orderDeadline": "13:00",
-      "receiptDeadline": "13:30",
+      "round": "오후",
+      "scheduleKey": "안앤락|14:30",
+      "orderDeadline": "14:30",
+      "receiptDeadline": "15:00",
       "items": [
         {
           "model": "GC-R10",
@@ -201,10 +201,10 @@
       "group": 6,
       "subcategory": "직배(안앤락)",
       "channel": "안앤락",
-      "round": "13:30",
-      "scheduleKey": "안앤락|13:30",
-      "orderDeadline": "13:30",
-      "receiptDeadline": "14:00",
+      "round": "오후",
+      "scheduleKey": "안앤락|14:30",
+      "orderDeadline": "14:30",
+      "receiptDeadline": "15:00",
       "items": [
         {
           "model": "나래-4000",

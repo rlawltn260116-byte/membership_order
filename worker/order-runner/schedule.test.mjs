@@ -16,7 +16,7 @@ test("한국시간 회차 경계와 주말을 처리하고 미등록 업체는 �
   const next = (channel, at) => nextPreparation(channel, new Date(at));
   assert.equal(next("THK", "2026-11-05T10:00:00+09:00").runAt, "2026-11-05T01:00:00.000Z");
   assert.equal(next("이로움", "2026-11-05T10:00:01+09:00").runAt, "2026-11-05T05:00:00.000Z");
-  assert.equal(next("안앤락", "2026-11-05T12:00:00+09:00").runAt, "2026-11-05T04:00:00.000Z");
+  assert.equal(next("안앤락", "2026-11-05T12:00:00+09:00").runAt, "2026-11-05T05:30:00.000Z");
   assert.equal(next("이로움", "2026-11-06T14:00:01+09:00").runAt, "2026-11-09T01:00:00.000Z");
   assert.equal(next("그레이스케일", "2026-11-06T14:30:00+09:00").runAt, "2026-11-06T05:30:00.000Z");
   assert.equal(next("그레이스케일", "2026-11-06T14:30:01+09:00").runAt, "2026-11-09T05:30:00.000Z");
@@ -55,14 +55,14 @@ test("즉시실행기도 미래 예약을 제외하고 최종 승인 작업은 �
 });
 
 
-test("최신 시간표 32행과 카톡 업체의 마감 표시 및 예약 정보를 반영한다", () => {
-  assert.equal(deliverySchedule.length, 32);
+test("최신 시간표 36행과 카톡 업체의 마감 표시 및 예약 정보를 반영한다", () => {
+  assert.equal(deliverySchedule.length, 36);
   const deadlines = deliverySchedule.map((entry) => entry.orderDeadline);
   assert.deepEqual(deadlines, [...deadlines].sort());
   const chatChannels = orderChannelGroups.find((group) => group.title === "카톡 주문").items;
   assert.deepEqual(chatChannels, ["선인케어", "현대메딕스", "포에버헬스케어", "베스타", "아이비", "코지디자인", "포웰", "엘에스케이화인텍스", "미키코리아", "미키코리아메디칼", "그레이스케일", "대성홈테크", "보림제작소"]);
   for (const group of orderChannelGroups) {
-    const methods = {"B2B몰 주문": ["B2B몰"], "ERP 주문": ["ERP"], "메일 주문": ["이메일"], "팩스 주문": ["팩스"], "카톡 주문": ["카톡", "카톡친구"]}[group.title];
+    const methods = {"B2B몰 주문": ["B2B몰"], "ERP 주문": ["ERP"], "메일 주문": ["이메일"], "팩스 주문": ["팩스"], "카톡 주문": ["카톡", "카톡친구"], "발주 방식 미정": ["미정"]}[group.title];
     assert.deepEqual(group.items, [...new Set(deliverySchedule.filter((entry) => methods.includes(entry.method)).map((entry) => entry.channel))]);
   }
   assert.equal(orderChannelGroups.flatMap((group) => group.items).filter((channel) => channel === "안앤락").length, 1);

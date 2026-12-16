@@ -20,7 +20,7 @@ test("시간표 모든 회차를 발주마감 순서로 나열하고 회차마�
   assert.deepEqual(times, [...times].sort());
   assert.equal(boardEntries[0].channel, "보필");
   assert.deepEqual(boardEntries.filter((entry) => entry.channel === "이로움").map((entry) => entry.key), [key("이로움", "10:00"), key("이로움", "14:00")]);
-  assert.equal(boardEntries.filter((entry) => entry.channel === "안앤락").length, 3);
+  assert.equal(boardEntries.filter((entry) => entry.channel === "안앤락").length, 2);
 });
 
 test("발주 형태마다 다른 동작을 고르고 자동 주문은 보필·이로움만이다", () => {
@@ -59,7 +59,7 @@ test("오늘 작업으로 발주 전·진행 중·발주 완료를 정하고 지
   assert.equal(item(key("선인케어", "09:30")).status, "IN_PROGRESS");
   assert.equal(item(key("선인케어", "09:30")).statusLabel, "진행 중");
   assert.equal(item(key("나이스텍", "10:00")).status, "DONE");
-  assert.equal(item(key("보필", "09:00")).status, "DONE");
+  assert.equal(item(key("보필", "09:30")).status, "DONE");
   assert.equal(item(key("유광정밀", "10:30")).status, "BEFORE");
   assert.equal(item(key("유광정밀", "10:30")).statusLabel, "발주 전");
   // 예전 작업은 올린 시각 이후 첫 회차로 본다(10:10 → 이로움 오후).

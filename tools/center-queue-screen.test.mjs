@@ -82,7 +82,7 @@ test('실제 센터 화면은 여러 파일을 한 번에 읽고 각 파일의 �
   await app.context.actions.save(); tree = app.render();
   assert.equal(app.saved, 1); assert.equal(Object.keys(app.root['center-queue'].entries).length, 2);
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /센터 발주 대기열/); assert.match(html, /모의센터/); assert.match(html, /09:30 접수마감/);
+  assert.match(html, /센터 발주 대기열/); assert.match(html, /모의센터/); assert.match(html, /10:00 접수마감/);
 });
 
 test('실제 화면은 검증 보류 항목을 표시·제외하고 같은 파일 수정본으로 정상 교체한다', async () => {
@@ -110,7 +110,7 @@ test('실제 화면은 원본 날짜 없는 파일의 저장을 막고 명시적
   const date = app.elements(tree).find(element => element.type === 'input' && element.props.type === 'date');
   date.props.onChange({ target: { value: '2026-11-16' } }); app.render();
   await app.context.actions.save(); tree = app.render(); assert.equal(app.saved, 1);
-  app.context.actions.setNow(new Date('2026-11-17T00:00:00Z')); tree = app.render();
+  app.context.actions.setNow(new Date('2026-11-17T00:30:00Z')); tree = app.render();
   assert.match(renderToStaticMarkup(tree), /센터 상품 미발주/);
   await app.context.actions.makeJob('보필'); app.render();
   assert.equal(app.root.jobs.only.rows.length, 1);

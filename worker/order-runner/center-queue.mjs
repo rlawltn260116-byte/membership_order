@@ -13,13 +13,13 @@ export function supplierChannel(supplier) {
   const vendors = [...new Set(suppliers.records.filter(row => row.supplier === supplier).map(row => row.scheduleVendor))];
   const vendor = vendors.length === 1 && vendors[0] !== '미정' ? vendors[0] : supplier;
   const channel = normalizeChannelName(vendor);
-  return deliverySchedule.some(entry => entry.channel === channel) ? channel : null;
+  return deliverySchedule.some(entry => entry.channel === channel && entry.method !== '미정') ? channel : null;
 }
 const channelFor = value => supplierChannel(value) || normalizeChannelName(value);
 export function centerDeadline(supplier, now = new Date(), scheduleKey) {
   const channel = supplierChannel(supplier);
   if (hasItemRounds(channel) && !scheduleKey) return { channel: null, label: '회차 확인 필요(표에 없음)', alert: false };
-  const entries = deliverySchedule.filter(entry => entry.channel === channel && entry.receiptDeadline && (!scheduleKey || `${entry.channel}|${entry.orderDeadline}` === scheduleKey)).sort((a, b) => a.receiptDeadline.localeCompare(b.receiptDeadline));
+  const entries = deliverySchedule.filter(entry => entry.channel === channel && entry.method !== '미정' && entry.receiptDeadline && (!scheduleKey || `${entry.channel}|${entry.orderDeadline}` === scheduleKey)).sort((a, b) => a.receiptDeadline.localeCompare(b.receiptDeadline));
   if (!entries.length) return { channel: null, label: '발주 시각·방식 미정', alert: false };
   const first = entries[0];
   const at = new Date(`${koreaDay(now)}T${first.receiptDeadline}:00+09:00`);
@@ -96,12 +96,16 @@ function jobRound(job, channel) {
   if (!hasItemRounds(channel)) return null;
   const keys = [...new Set((job.rows || []).filter(row => !row.centerQueueId).map(row => rowRound(channel, row)))];
   const saved = job.scheduleKey;
-  if (saved) return deliverySchedule.some(entry => entry.channel === channel && `${channel}|${entry.orderDeadline}` === saved) ? saved : null;
+  if (saved) {
+    const entry = entryForJob(job);
+    return entry?.channel === channel ? entry.key : null;
+  }
   return keys.length === 1 ? keys[0] : null;
 }
 const historyChannel = (channel, round) => round || channel;
 function firstManufacturer(root, channel, day, round) {
-  return firstJobs(root)[dayKey(day, historyChannel(channel, round))] || Object.entries(jobs(root)).find(([, job]) =>
+  const previousRounds = round === '안앤락|14:30' ? ['안앤락|13:00', '안앤락|13:30'] : [];
+  return [historyChannel(channel, round), ...previousRounds].map(key => firstJobs(root)[dayKey(day, key)]).find(Boolean) || Object.entries(jobs(root)).find(([, job]) =>
     isManufacturer(job) && job.createdAt && koreaDay(job.createdAt) === day && channelFor(job.sourceSystem) === channel &&
     (!hasItemRounds(channel) || jobRound(job, channel) === round))?.[0];
 }

@@ -76,7 +76,10 @@ export function kstParts(value) {
 // 예전 작업은 업체가 같고 올린 시각 이후 첫 회차(없으면 마지막 회차)로 본다.
 export function entryForJob(job) {
   if (!job || job.orderKind === PARTS_ORDER_KIND) return null;
-  if (job.scheduleKey) return findBoardEntry(job.scheduleKey);
+  if (job.scheduleKey) {
+    const previousKeys = { "보필|09:00": "보필|09:30", "안앤락|13:00": "안앤락|14:30", "안앤락|13:30": "안앤락|14:30" };
+    return findBoardEntry(previousKeys[job.scheduleKey] ?? job.scheduleKey);
+  }
   const channel = normalizeChannelName(job.sourceSystem);
   const entries = boardEntries.filter((entry) => entry.channel === channel);
   if (!entries.length) return null;
@@ -129,7 +132,7 @@ export function boardSummary(board) {
 }
 
 // 파일명에 다른 업체가 적혀 있으면 업로드를 멈춘다(애매하면 묻기 규칙).
-const FILE_ALIASES = { THKC: "이로움", THK: "이로움" };
+const FILE_ALIASES = { THKC: "이로움", THK: "이로움", "와이씨비": "코리아케어서프라이" };
 export function uploadTargetProblem(target, filename) {
   if (!target) return null;
   const name = String(filename ?? "").normalize("NFKC");

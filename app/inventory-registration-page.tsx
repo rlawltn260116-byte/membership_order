@@ -123,7 +123,7 @@ export default function InventoryRegistrationPage() {
               <TableBody>
                 {deliverySchedule.map((entry, index) => (
                   <TableRow key={`${entry.vendor}-${index}`}>
-                    <TableCell className="font-medium">{entry.vendor}</TableCell>
+                    <TableCell className="font-medium">{entry.displayName ?? entry.vendor}</TableCell>
                     <TableCell>{entry.round || entry.orderDeadline}</TableCell>
                     <TableCell>{entry.method}</TableCell>
                     <TableCell>{entry.statementChannel || "확인 필요"}</TableCell>

@@ -891,7 +891,7 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
 
 function boardName(entry: BoardEntry) {
   const round = entry.round && entry.round !== entry.orderDeadline ? ` ${entry.round}` : "";
-  return `${entry.channel}${round}`;
+  return entry.displayName ?? `${entry.channel}${round}`;
 }
 
 function boardStatusClass(status: string) {
@@ -947,7 +947,7 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
                   {item.jobs.length ? <p className="mt-1 text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 금액 확인·검토 중" : ""}</p> : null}
                   {item.overdue ? <p className="mt-1 text-[11px] font-semibold text-red-700">발주마감 지남</p> : null}
                 </button>
-                {!item.jobs.length ? <span className="absolute bottom-2 right-2 flex items-center gap-2"><span className="text-xs font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-7 w-7 items-center justify-center rounded-md border text-sm font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
+                {!item.jobs.length ? <span className="absolute bottom-2 right-2 flex items-center gap-2"><span className="text-xs font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} disabled={!item.action} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-7 w-7 items-center justify-center rounded-md border text-sm font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
                 </div>
               ))}
             </div>
@@ -1144,7 +1144,7 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
               {(action?.steps ?? []).map((step, index) => <li key={step} className="flex gap-2 rounded-lg bg-slate-50 p-2 text-xs text-slate-600"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[11px] font-semibold text-emerald-800">{index + 1}</span>{step}</li>)}
             </ol>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => onUpload(entry)} disabled={loading}><Upload className="h-4 w-4" />{entry.channel} 발주서 업로드</Button>
+              <Button onClick={() => onUpload(entry)} disabled={loading || !action}><Upload className="h-4 w-4" />{entry.channel} 발주서 업로드</Button>
               {(action?.kind === "B2B_MANUAL" || action?.kind === "ERP") && action.url ? <Button variant="outline" onClick={() => window.open(action.url ?? "", "_blank", "noopener")}><ExternalLink className="h-4 w-4" />{action.kind === "ERP" ? "ERP 포털 열기" : "B2B몰 열기"}</Button> : null}
             </div>
             {item.status === BOARD_STATUS.NO_ORDER ? (
@@ -1153,9 +1153,9 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
                 <Button variant="outline" size="sm" disabled={loading} onClick={() => onUndoNoOrder(item)}><Undo2 className="h-4 w-4" />발주없음 표시 취소</Button>
               </div>
             ) : item.status === BOARD_STATUS.BEFORE ? (
-              <Button variant="outline" disabled={loading} onClick={() => onNoOrder(item)}>발주없음 표시</Button>
+              <Button variant="outline" disabled={loading || !action} onClick={() => onNoOrder(item)}>발주없음 표시</Button>
             ) : null}
-            <p className="text-xs text-slate-600">{action?.kind === "B2B_AUTO" ? "업로드하면 주문 관리 화면에서 시트 확인·저장 후 금액 확인을 진행합니다(보필은 저장하면 자동 시작). 실제 제출은 검토 수락과 주문 확정 뒤에만 실행됩니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
+            <p className="text-xs text-slate-600">{!action ? "발주 방식 확인 전에는 업로드·예약·발주 완료 표시를 사용할 수 없습니다." : action.kind === "B2B_AUTO" ? "업로드하면 주문 관리 화면에서 시트 확인·저장 후 금액 확인을 진행합니다(보필은 저장하면 자동 시작). 실제 제출은 검토 수락과 주문 확정 뒤에만 실행됩니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
             {notice ? <p className="rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{notice}</p> : null}
             <div className="space-y-3">
               <h3 className="text-sm font-semibold">오늘 올린 발주서 {item.jobs.length}개</h3>

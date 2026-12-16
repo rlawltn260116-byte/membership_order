@@ -1,6 +1,6 @@
 export type BoardStatus = "BEFORE" | "IN_PROGRESS" | "DONE" | "NO_ORDER";
 export type VendorNoOrderRecord = { date: string; scheduleKey: string; channel: string; vendor: string; method: string; markedAt: string; markedByName: string };
-export type BoardEntry = { channel: string; vendor: string; round?: string; method: string; note?: string; url?: string; statementChannel?: string; orderDeadline: string | null; receiptDeadline: string | null; index: number; key: string };
+export type BoardEntry = { channel: string; vendor: string; displayName?: string; round?: string; method: string; note?: string; url?: string; statementChannel?: string; orderDeadline: string | null; receiptDeadline: string | null; index: number; key: string };
 export type VendorActionKind = "B2B_AUTO" | "B2B_MANUAL" | "ERP" | "EMAIL" | "FAX" | "KAKAO";
 export type VendorAction = { kind: VendorActionKind; label: string; serverPrepare: boolean; manualDone: boolean; steps: string[]; url: string | null; warnings: string[] };
 export type VendorOrderDone = { doneAt: string; doneByName: string; method: string; scheduleKey: string; previousStatus: string };

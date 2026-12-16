@@ -591,7 +591,7 @@ test('업체 카드와 파일명의 업체가 다르면 미리보기·저장을 
   assert.equal(bofeel.saved.length, 1);
   assert.equal(bofeel.saved[0].sourceSystem, '보필');
   assert.equal(bofeel.saved[0].rows[0].customerName, '보필');
-  assert.equal(bofeel.saved[0].scheduleKey, '보필|09:00');
+  assert.equal(bofeel.saved[0].scheduleKey, '보필|09:30');
   // 보필 카드 업로드도 저장 직후 금액 확인이 자동 등록되어 버튼은 처리 중 상태로 잠긴다.
   assert.equal(bofeel.saved[0].status, 'QUEUED');
   assert.equal(bofeel.writes.length, 1);
@@ -707,7 +707,7 @@ test('통합 현황은 오늘 작업을 다섯 단계 열로 보여 주고 보�
   assert.ok(html.includes('aria-label="보류·실패 작업"'));
   assert.ok(html.includes('45분 경과'));
   assert.ok(html.includes('실행 기록 보기'));
-  assert.ok(html.includes('마감 09:00'));
+  assert.ok(html.includes('마감 09:30'));
   assert.ok(html.includes('aria-label="bad.xlsx 상세 열기"'));
   assert.ok(html.indexOf('aria-label="보류·실패 작업"') < html.indexOf('aria-label="rev.xlsx 상세 열기"'));
   assert.ok(html.includes('aria-label="업체별 발주 현황"'));

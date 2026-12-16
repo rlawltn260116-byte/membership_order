@@ -15,7 +15,7 @@ test('승인된 아마란스 소분류는 품목 대응까지 확인한 뒤 회�
     row({ 주문번호: 'TEST-4', 소분류: '직배(THKC)_오전', 품명: 'CD-07' }),
   ], { asOf: '2026-11-06', processedOrderNumbers: new Set(), suppliers });
   assert.equal(r.bySupplier['이로움'][0].scheduleKey, '이로움|14:00');
-  assert.equal(r.bySupplier['안앤락'][0].scheduleKey, '안앤락|13:30');
+  assert.equal(r.bySupplier['안앤락'][0].scheduleKey, '안앤락|14:30');
   assert.deepEqual(r.exceptions.map(row => row.reason), ['item_round_confirmation_needed', 'item_round_confirmation_needed']);
 });
 
