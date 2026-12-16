@@ -933,21 +933,25 @@ function VendorBoardSection({ jobs, noOrders, onSelect, onToggleNoOrder }: { job
       </div>
       <div className="mt-3 space-y-3">
         {times.map((time) => (
-          <div key={time} className="grid gap-2 border-t border-slate-200 pt-3 first:border-t-0 first:pt-0 sm:grid-cols-[56px_minmax(0,1fr)]">
+          <div key={time} className="grid gap-2 border-t-2 border-slate-400 pt-3 first:border-t-0 first:pt-0 sm:grid-cols-[56px_minmax(0,1fr)]">
             <p className="pt-1 text-sm font-bold tabular-nums text-slate-800">{time}</p>
             <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
               {board.filter((item) => (item.entry.orderDeadline ?? "마감 미정") === time).map((item) => (
                 <div key={item.key} className={`relative rounded-2xl border shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${item.status === "DONE" ? "border-green-200 bg-green-50/70" : item.status === "IN_PROGRESS" ? "border-orange-200 bg-orange-50/60" : item.status === BOARD_STATUS.NO_ORDER ? "border-sky-200 bg-sky-50/70" : item.overdue ? "border-red-200 bg-red-50/40" : "border-[#d5dae1] bg-white"}`}>
-                <button type="button" aria-label={`${boardName(item.entry)} ${item.statusLabel}`} onClick={() => onSelect(item.key)} className="group w-full rounded-2xl p-2 pb-7 text-left">
-                  <div className="flex items-start justify-between gap-2">
+                <div className="p-2">
+                  <button type="button" aria-label={`${boardName(item.entry)} ${item.statusLabel}`} onClick={() => onSelect(item.key)} className="flex w-full items-start justify-between gap-2 text-left">
                     <span className="min-w-0"><span className="block break-keep text-sm font-bold">{boardName(item.entry)}</span>{item.entry.vendor !== item.entry.channel ? <span className="block text-[11px] text-slate-600">{item.entry.vendor}</span> : null}</span>
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${boardStatusClass(item.status)}`}>{item.statusLabel}</span>
+                  </button>
+                  <div className="mt-1 flex items-center gap-2">
+                    <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => onSelect(item.key)} className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-left text-sm text-slate-600">{methodIcon(item.action?.kind)}{item.action?.label ?? item.entry.method} · <span className="text-[15px] font-bold tabular-nums text-slate-800">접수 {item.entry.receiptDeadline ?? "미정"}</span></button>
+                    {!item.jobs.length ? <span className="flex shrink-0 items-center gap-1.5"><span className="text-[11px] font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} disabled={!item.action} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-5 w-5 items-center justify-center rounded border text-xs font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
                   </div>
-                  <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-sm text-slate-600">{methodIcon(item.action?.kind)}{item.action?.label ?? item.entry.method} · <span className="text-[15px] font-bold tabular-nums text-slate-800">접수 {item.entry.receiptDeadline ?? "미정"}</span></p>
-                  {item.jobs.length ? <p className="mt-1 text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 금액 확인·검토 중" : ""}</p> : null}
-                  {item.overdue ? <p className="mt-1 text-[11px] font-semibold text-red-700">발주마감 지남</p> : null}
-                </button>
-                {!item.jobs.length ? <span className="absolute bottom-1.5 right-2 flex items-center gap-1.5"><span className="text-[11px] font-medium text-slate-600">발주 없음</span><button type="button" role="checkbox" aria-checked={item.status === BOARD_STATUS.NO_ORDER} disabled={!item.action} aria-label={`${boardName(item.entry)} 발주없음 표시`} onClick={() => onToggleNoOrder(item)} className={`flex h-5 w-5 items-center justify-center rounded border text-xs font-bold transition ${item.status === BOARD_STATUS.NO_ORDER ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white text-transparent hover:border-sky-500 hover:bg-sky-50"}`}>✓</button></span> : null}
+                  {item.jobs.length || item.overdue ? <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => onSelect(item.key)} className="block w-full text-left">
+                    {item.jobs.length ? <span className="mt-1 block text-[11px] text-slate-600">오늘 발주서 {item.jobs.length}개{item.waitingReview ? " · 금액 확인·검토 중" : ""}</span> : null}
+                    {item.overdue ? <span className="mt-1 block text-[11px] font-semibold text-red-700">발주마감 지남</span> : null}
+                  </button> : null}
+                </div>
                 </div>
               ))}
             </div>
