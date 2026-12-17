@@ -1830,7 +1830,7 @@ export default function OrderOpsApp() {
                   job={activeJob}
                   loading={loading}
                   onDecision={(decision) => void reviewWorkerResult(decision)}
-                  onFinalSubmit={(approvalCode) => void queueFinalSubmission(approvalCode)}
+                  onFinalSubmit={(approvalCode) => void queueFinalSubmission(approvalCode.trim())}
                 />
               </TabsContent>
               <TabsContent value="policy" className="mt-4">

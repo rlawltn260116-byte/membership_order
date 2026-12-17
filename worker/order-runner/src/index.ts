@@ -661,12 +661,12 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
   } else if (scheduleProblem) {
     for (const [index, row] of rows.entries()) details.push({ lineNo: row.lineNo ?? index + 1, status: "HOLD", reason: scheduleProblem });
   } else if (submitMode && !submitApproved) {
-    const reason = rows.length !== 1
+    const reason = rows.length !== 1 && !(usesHttp(job) && job.sourceSystem === "보필")
       ? "현재 실제 주문 확정은 안전 검증을 위해 한 번에 1행만 지원합니다. 주문을 나눠서 처리해 주세요."
       : approvalKey.length < 12
         ? "서버에 최종 주문 승인 코드가 설정되지 않았습니다."
         : !approvalProofValid || !contentProofValid
-          ? "최종 승인 코드 또는 승인한 주문 행 내용이 일치하지 않습니다. 실제 주문은 실행하지 않았습니다."
+          ? "주문 확정 때 넣은 최종 승인 코드가 맞지 않거나, 승인 뒤 주문 행 내용이 바뀌었습니다. 실제 주문은 실행하지 않았습니다. 금액 확인 다시 실행 → 검토 수락 → 주문 확정을 다시 해 주세요."
           : !finalApprovalFresh
             ? "최종 주문 승인이 30분을 지나 만료되었습니다. 최신 준비 결과를 다시 확인해 주세요."
           : "운영 페이지의 검토 수락과 최종 주문 확정 승인을 모두 확인하지 못했습니다.";
