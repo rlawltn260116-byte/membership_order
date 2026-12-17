@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { resolveBofeelPostcode } from './bofeel-postcode.mjs';
+import { resolveBofeelPostcode, bofeelPostcodeKeyword } from './bofeel-postcode.mjs';
 import { planOrders, submissionProblem } from './b2b-orders.mjs';
 import { prepareHttpJob } from './b2b-queue.mjs';
 import { submissionContent } from './order-approval.mjs';
@@ -113,4 +113,15 @@ test('시트 변경·검색 응답 변경은 재승인 전 원장·전송 전에
   assert.match(submissionProblem(changed, env), /승인 내용과 다릅니다/);
   job.rows[0].postcodeSearchResponse.resultData.addressData[0].zoneCode = '11111';
   assert.match(submissionProblem(job, env), /승인 내용과 다릅니다/);
+});
+
+test('보필 우편번호 검색어는 줄인 시·도 이름 대신 정식 이름을 쓴다(전북 검색 결과 없음 대응)', () => {
+  assert.equal(bofeelPostcodeKeyword('전북특별자치도 익산시 인북로 153(남중동)'), '전북특별자치도 익산시 인북로 153');
+  assert.equal(bofeelPostcodeKeyword('전북 익산시 인북로 153'), '전북특별자치도 익산시 인북로 153');
+  assert.equal(bofeelPostcodeKeyword('전라북도 익산시 인북로 153'), '전북특별자치도 익산시 인북로 153');
+  assert.equal(bofeelPostcodeKeyword('서울 중구 세종대로 110'), '서울특별시 중구 세종대로 110');
+  assert.equal(bofeelPostcodeKeyword('세종 한누리대로 2130'), '세종특별자치시 한누리대로 2130');
+  assert.equal(bofeelPostcodeKeyword('강원도 춘천시 중앙로 1'), '강원특별자치도 춘천시 중앙로 1');
+  const response = { resultData: { codeData: { code: '0' }, addressData: [{ zoneCode: '54594', roadAddress: '전북특별자치도 익산시 인북로 153(남중동)', groundAddress: '전북특별자치도 익산시 남중동 147-18' }] } };
+  assert.equal(resolveBofeelPostcode('전북 익산시 인북로 153', response).postcode, '54594');
 });

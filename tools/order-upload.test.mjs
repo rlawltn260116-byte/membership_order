@@ -377,7 +377,7 @@ test('보필 1주문은 실제 화면 준비→검토 수락→내용 승인→�
   // 워커가 전달하는 실제 원장·행 잠금·저장 콜백까지 그대로 연결한다.
   const worker = await workerHarness({ [id]: app.saved[0] }, env, (job, callbacks) =>
     prepareHttpJob(job, { env, runVendor, ...callbacks, lookupPostcodes: async keywords => {
-      lookups++; assert.deepEqual(keywords, ['서울 모의구 가상로 1']);
+      lookups++; assert.deepEqual(keywords, ['서울특별시 모의구 가상로 1']);
       return [{ resultData: { codeData: { code: '0' }, addressData: [{
         roadAddress: '서울 모의구 가상로 1', groundAddress: '서울 모의구 가상동 1', zoneCode: '00000' }] } }];
     } }));
