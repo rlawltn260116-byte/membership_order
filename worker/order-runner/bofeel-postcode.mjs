@@ -2,11 +2,13 @@
 // 접두어 유사성으로 지역을 추측하지 않는다. 이 표에 적힌 별칭만 같은 지역이다.
 export const provinceAliases = Object.freeze({
   서울특별시: '서울', 서울: '서울', 부산광역시: '부산', 부산: '부산', 대구광역시: '대구', 대구: '대구',
-  인천광역시: '인천', 인천: '인천', 광주광역시: '광주', 광주: '광주', 대전광역시: '대전', 대전: '대전',
+  // 광주·전남은 통합 뒤 보필몰 주소 데이터가 '전남광주통합특별시'로 돌려준다. 시·군·구는 겹치지 않아 한 지역으로 본다.
+  인천광역시: '인천', 인천: '인천', 광주광역시: '전남광주', 광주: '전남광주', 전남광주통합특별시: '전남광주',
+  대전광역시: '대전', 대전: '대전',
   울산광역시: '울산', 울산: '울산', 세종특별자치시: '세종', 세종: '세종', 경기도: '경기', 경기: '경기',
   강원도: '강원', 강원특별자치도: '강원', 강원: '강원', 충청북도: '충북', 충북: '충북',
   충청남도: '충남', 충남: '충남', 전라북도: '전북', 전북특별자치도: '전북', 전북: '전북',
-  전라남도: '전남', 전남: '전남', 경상북도: '경북', 경북: '경북', 경상남도: '경남', 경남: '경남',
+  전라남도: '전남광주', 전남: '전남광주', 경상북도: '경북', 경북: '경북', 경상남도: '경남', 경남: '경남',
   제주특별자치도: '제주', 제주도: '제주', 제주: '제주',
 });
 const clean = value => typeof value === 'string' ? value.normalize('NFC').replace(/\s+/g, ' ').trim() : '';
@@ -27,10 +29,11 @@ function splitAddress(address, kind) {
     // 지역이 빠졌거나 시·군·구가 아닌 토큰이 섞이면 자동 확정하지 않는다.
     if ((!Object.hasOwn(provinceAliases, head[0]) && !/(?:도|특별시|광역시|특별자치시)$/.test(head[0])) ||
         head.slice(1).some(token => !/(?:시|군|구|읍|면)$/.test(token))) continue;
+    const province = head[0];
     head[0] = region(head[0]);
     if (head.length < 2 && head[0] !== '세종') continue;
     if (![Number(number[1]), Number(number[2] || 0)].every(Number.isSafeInteger)) continue;
-    return { kind, head, location, main: Number(number[1]), sub: Number(number[2] || 0), mountain,
+    return { kind, province, head, location, main: Number(number[1]), sub: Number(number[2] || 0), mountain,
       detail: clean([number[3], ...tokens.slice(i + offset + 1)].join(' ')).replace(/^[, ]+/, '') };
   }
   return null;
@@ -50,8 +53,11 @@ const searchProvince = Object.freeze({
 export function bofeelPostcodeKeyword(address) {
   const parsed = splitAddress(address, 'road') || splitAddress(address, 'ground');
   if (!parsed) return null;
-  const [province, ...rest] = parsed.head;
-  return [searchProvince[province] ?? province, ...rest, parsed.location, `${parsed.mountain ? '산' : ''}${parsed.main}${parsed.sub ? '-' + parsed.sub : ''}`].join(' ');
+  const [, ...rest] = parsed.head;
+  const raw = parsed.province, merged = region(raw);
+  // 광주·전남은 한 지역으로 판정하지만 검색어에는 원본의 광주광역시·전라남도 구분을 그대로 쓴다.
+  const searchName = searchProvince[raw] ?? (merged === '전남광주' ? raw : searchProvince[merged] ?? raw);
+  return [searchName, ...rest, parsed.location, `${parsed.mountain ? '산' : ''}${parsed.main}${parsed.sub ? '-' + parsed.sub : ''}`].join(' ');
 }
 
 export function resolveBofeelPostcode(address, response) {

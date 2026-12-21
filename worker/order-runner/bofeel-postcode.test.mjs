@@ -125,3 +125,22 @@ test('보필 우편번호 검색어는 줄인 시·도 이름 대신 정식 이�
   const response = { resultData: { codeData: { code: '0' }, addressData: [{ zoneCode: '54594', roadAddress: '전북특별자치도 익산시 인북로 153(남중동)', groundAddress: '전북특별자치도 익산시 남중동 147-18' }] } };
   assert.equal(resolveBofeelPostcode('전북 익산시 인북로 153', response).postcode, '54594');
 });
+
+test('보필몰이 전남·광주 주소를 전남광주통합특별시로 돌려줘도 같은 지역으로 확정한다', () => {
+  // 실제 보필몰 응답 모양(가상 주소 아님: 공개 도로명 주소, 개인정보 없음).
+  const response = { resultData: { codeData: { code: '0' }, addressData: [
+    { zoneCode: '58125', roadAddress: '전남광주통합특별시 화순군 화순읍 만연로 24', groundAddress: '전남광주통합특별시 화순군 화순읍 광덕리 303' },
+    { zoneCode: '58125', roadAddress: '전남광주통합특별시 화순군 화순읍 만연로 24-1', groundAddress: '전남광주통합특별시 화순군 화순읍 광덕리 302' },
+  ] } };
+  const result = resolveBofeelPostcode('전라남도 화순군 화순읍 만연로 24 상호명', response);
+  assert.equal(result.decision, 'USE');
+  assert.equal(result.postcode, '58125');
+  assert.equal(resolveBofeelPostcode('전남 화순군 화순읍 만연로 24', response).postcode, '58125');
+  assert.equal(bofeelPostcodeKeyword('전라남도 화순군 화순읍 만연로 24'), '전라남도 화순군 화순읍 만연로 24');
+  assert.equal(bofeelPostcodeKeyword('전남 화순군 화순읍 만연로 24'), '전라남도 화순군 화순읍 만연로 24');
+  assert.equal(bofeelPostcodeKeyword('광주 서구 내방로 111'), '광주광역시 서구 내방로 111');
+  const gwangju = { resultData: { codeData: { code: '0' }, addressData: [{ zoneCode: '61945', roadAddress: '전남광주통합특별시 서구 내방로 111', groundAddress: '전남광주통합특별시 서구 치평동 1200' }] } };
+  assert.equal(resolveBofeelPostcode('광주광역시 서구 내방로 111', gwangju).postcode, '61945');
+  // 다른 시·도는 여전히 섞지 않는다.
+  assert.equal(resolveBofeelPostcode('전라북도 화순군 화순읍 만연로 24', response).decision, 'HOLD');
+});
