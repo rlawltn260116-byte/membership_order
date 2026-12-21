@@ -844,7 +844,7 @@ function OverviewPage({ jobs, noOrders, onOpenJob, onOpenInventory, onSelectVend
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="text-xl font-black tracking-tight">오늘 작업 단계</h2>
-            <p className="mt-1 text-sm text-slate-600">발주서 대기 → 금액 확인 → 사람 검토 → 주문 확정 → 완료. 카드를 누르면 주문 상세를 엽니다.</p>
+            <p className="mt-1 text-sm text-slate-600">보필은 업로드 후 자동 금액 확인 → 주문하기, 2단계로 진행합니다. 카드를 누르면 결과 확인과 주문 승인을 할 수 있습니다.</p>
           </div>
           <div role="group" aria-label="채널 필터" className="flex flex-wrap gap-2">
             {CHANNEL_FILTERS.map((name) => (
@@ -1159,7 +1159,7 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
             ) : item.status === BOARD_STATUS.BEFORE ? (
               <Button variant="outline" disabled={loading || !action} onClick={() => onNoOrder(item)}>발주없음 표시</Button>
             ) : null}
-            <p className="text-xs text-slate-600">{!action ? "발주 방식 확인 전에는 업로드·예약·발주 완료 표시를 사용할 수 없습니다." : action.kind === "B2B_AUTO" ? "업로드하면 주문 관리 화면에서 시트 확인·저장 후 금액 확인을 진행합니다(보필은 저장하면 자동 시작). 실제 제출은 검토 수락과 주문 확정 뒤에만 실행됩니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
+            <p className="text-xs text-slate-600">{!action ? "발주 방식 확인 전에는 업로드·예약·발주 완료 표시를 사용할 수 없습니다." : action.kind === "B2B_AUTO" ? "보필은 1단계 업로드·저장 후 회사 PC가 자동으로 금액을 확인합니다. 이상이 없으면 2단계 주문하기에서 승인 코드를 입력하세요. 다른 업체의 실제 제출은 잠겨 있습니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
             {notice ? <p className="rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{notice}</p> : null}
             <div className="space-y-3">
               <h3 className="text-sm font-semibold">오늘 올린 발주서 {item.jobs.length}개</h3>
@@ -1524,9 +1524,10 @@ export default function OrderOpsApp() {
   async function queueFinalSubmission(approvalCode: string) {
     if (isPartsOrder(activeJob)) { setMessage(`${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`); return; }
     if (workbookProblem(activeJob)) return;
-    if (!activeJob?.report || activeJob.status !== "REVIEWED" || activeJob.dashboardReview?.decision !== "ACCEPTED") return;
-    if (activeJob.report.failedRows > 0 || activeJob.report.holdRows > 0 || activeJob.report.successRows !== activeJob.report.totalRows) return;
-    if (!activeJob.report.canSubmit || (activeJob.report.totalRows !== 1 && !(activeJob.sourceSystem === "보필" && activeJob.report.transport === "HTTP"))) return;
+    if (!activeJob?.report || loading) return;
+    const problem = submissionProblem(activeJob);
+    if (problem) { setMessage(problem); return; }
+    if (!approvalCode.trim()) { setMessage("승인 코드를 입력해 주세요."); return; }
     setLoading(true);
     const approvedAt = new Date().toISOString();
     const requestId = window.crypto.randomUUID();
@@ -1538,11 +1539,25 @@ export default function OrderOpsApp() {
       const contentBytes = new TextEncoder().encode(`${activeJob.id}:${requestId}:${submissionContent(activeJob)}:${approvalCode}`);
       const contentBuffer = await window.crypto.subtle.digest("SHA-256", contentBytes);
       const contentApprovalProof = Array.from(new Uint8Array(contentBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      // 한 번의 사용자 승인으로 기존 REVIEWED → SUBMIT_QUEUED 순서를 유지한다.
+      // 검토 저장에 실패하면 최종 제출 요청은 기록하지 않는다.
+      const acceptedReview = {
+        ...activeJob.dashboardReview,
+        state: "ACCEPTED",
+        required: false,
+        decision: "ACCEPTED",
+        reviewedByName: "주문 운영자",
+        finalSubmissionApproved: false,
+        updatedAt: approvedAt,
+      };
+      if (activeJob.status === "AWAITING_REVIEW") {
+        await updateOrderJob(activeJob.id, { status: "REVIEWED", dashboardReview: acceptedReview, updatedAt: approvedAt });
+      }
       await updateOrderJob(activeJob.id, {
         status: "SUBMIT_QUEUED",
         executionMode: "SUBMIT",
         dashboardReview: {
-          ...activeJob.dashboardReview,
+          ...acceptedReview,
           state: "FINAL_SUBMISSION_APPROVED",
           required: false,
           finalSubmissionApproved: true,
@@ -1781,7 +1796,7 @@ export default function OrderOpsApp() {
                   ) : null}
                 </div>
                 <p className="mt-1 text-sm text-slate-600">
-                  금액 확인 결과 확인과 수락·보류는 이 페이지에서 진행합니다. 최종 주문 제출은 별도 승인 단계입니다.
+                  보필은 1단계 업로드·저장 → 자동 금액 확인 → 2단계 주문하기입니다. 결과에 이상이 없으면 승인 코드를 한 번 입력해 주문하세요.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1797,7 +1812,7 @@ export default function OrderOpsApp() {
                   </Button>
                 ) : (
                   <><Button variant="outline" onClick={() => void queueExecution(true)} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || process.env.NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING !== "true" || !activeJob || !nextPreparation(activeJob.sourceSystem) || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>시간표로 준비 예약 (기본 꺼짐)</Button>
-                  <Button onClick={() => void queueExecution()} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || !activeJob || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>
+                  <Button variant="outline" onClick={() => void queueExecution()} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || !activeJob || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>
                     <PlayCircle className="h-4 w-4" />
                     {activeJob?.report || activeJob?.lastReport ? "금액 확인 다시 실행" : "금액 확인 실행"}
                   </Button></>
@@ -1926,6 +1941,19 @@ function AuditLogPanel({ job }: { job: Job | null }) {
   );
 }
 
+// 화면과 클릭 처리에서 같은 조건으로 승인 가능 여부를 확인한다.
+function submissionProblem(job: Job, now = Date.now()): string | null {
+  const report = job.report;
+  if (job.sourceSystem !== "보필") return "실제 주문은 보필만 가능합니다. 다른 업체의 제출은 잠겨 있습니다.";
+  if (!report || !["AWAITING_REVIEW", "REVIEWED"].includes(job.status)) return "최신 금액 확인 결과를 기다려 주세요.";
+  if (job.status === "REVIEWED" && job.dashboardReview?.decision !== "ACCEPTED") return "검토 수락 기록을 확인할 수 없습니다. 금액 확인을 다시 실행해 주세요.";
+  if (report.holdRows > 0 || report.failedRows > 0 || report.details.some(detail => ["HOLD", "FAILED"].includes(detail.status))) return `보류 ${report.holdRows}건·실패 ${report.failedRows}건이 있어 주문할 수 없습니다. 아래 행별 사유를 확인해 주세요.`;
+  const finishedAt = Date.parse(report.finishedAt);
+  if (!Number.isFinite(finishedAt) || now - finishedAt > 30 * 60 * 1000) return "주문하기 전 최신 금액 확인이 필요합니다. 금액 확인 다시 실행을 눌러 주세요.";
+  if (!report.canSubmit || report.totalRows < 1 || report.successRows !== report.totalRows || (report.totalRows !== 1 && report.transport !== "HTTP")) return "모든 상품의 금액·배송정보 확인이 완료되지 않았습니다. 행별 사유를 확인하고 금액 확인을 다시 실행해 주세요.";
+  return null;
+}
+
 function WorkerReviewPanel({
   job,
   loading,
@@ -1966,17 +1994,8 @@ function WorkerReviewPanel({
   const report = job.report;
   const review = job.dashboardReview;
   const alreadyReviewed = ["ACCEPTED", "ON_HOLD", "FINAL_SUBMISSION_APPROVED", "COMPLETED"].includes(review?.state ?? "");
-  const reportFinishedAt = Date.parse(report.finishedAt);
-  const reportIsFresh = Number.isFinite(reportFinishedAt) && currentTime - reportFinishedAt <= 30 * 60 * 1000;
-  const submissionEligible =
-    job.status === "REVIEWED" &&
-    review?.decision === "ACCEPTED" &&
-    report.canSubmit === true &&
-    reportIsFresh &&
-    (report.totalRows === 1 || (job.sourceSystem === "보필" && report.transport === "HTTP")) &&
-    report.successRows === report.totalRows &&
-    report.failedRows === 0 &&
-    report.holdRows === 0;
+  const blockedReason = submissionProblem(job, currentTime);
+  const submissionEligible = !blockedReason;
   const submissionInProgress = job.status === "SUBMIT_QUEUED" || (job.status === "RUNNING" && job.executionMode === "SUBMIT");
   const submissionCompleted = job.status === "COMPLETED";
   const shippingRows = report.details
@@ -2042,7 +2061,7 @@ function WorkerReviewPanel({
                 ? `${job.sourceSystem} 주문 제출 완료${report.submittedRows ? ` · ${report.submittedRows}건` : ""}`
                 : submissionInProgress
                   ? "운영자가 승인한 실제 주문 확정을 회사 PC가 처리하고 있습니다."
-                  : "아직 주문을 제출하지 않았습니다. 검토 수락 후 아래 주문 확정 버튼으로 별도 승인합니다."}
+                  : "금액 확인 결과와 배송정보를 확인한 뒤 주문하기에서 승인 코드를 한 번 입력하세요. 검토 수락과 최종 승인이 함께 기록됩니다."}
             </p>
           </div>
           {alreadyReviewed ? (
@@ -2053,10 +2072,6 @@ function WorkerReviewPanel({
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => onDecision("ON_HOLD")} disabled={loading}>
                 보류
-              </Button>
-              <Button onClick={() => onDecision("ACCEPTED")} disabled={loading || report.holdRows > 0 || report.failedRows > 0}>
-                <CheckCircle2 className="h-4 w-4" />
-                검토 수락
               </Button>
             </div>
           )}
@@ -2100,7 +2115,7 @@ function WorkerReviewPanel({
       {submissionEligible ? (
         <div className="flex flex-col gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h3 className="font-semibold text-rose-950">실제 주문 확정</h3>
+            <h3 className="font-semibold text-rose-950">2단계 · 주문하기</h3>
             <p className="mt-1 text-sm leading-6 text-rose-900/80">
               누르면 회사 PC가 상품과 배송정보를 다시 검증한 뒤 {job.sourceSystem}에 실제 주문을 제출합니다.
             </p>
@@ -2109,7 +2124,7 @@ function WorkerReviewPanel({
             <AlertDialogTrigger asChild>
               <Button className="bg-rose-700 text-white hover:bg-rose-800" disabled={loading}>
                 <ShieldCheck className="h-4 w-4" />
-                주문 확정
+                주문하기
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
@@ -2141,7 +2156,7 @@ function WorkerReviewPanel({
                     setApprovalCode("");
                   }}
                 >
-                  실제 주문 확정
+                  주문하기
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -2157,9 +2172,7 @@ function WorkerReviewPanel({
         </div>
       ) : (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-slate-700">
-          {job.status === "REVIEWED" && (!report.canSubmit || !reportIsFresh)
-            ? "주문 확정 전 최신 금액 확인이 필요합니다. 금액 확인 다시 실행을 누른 뒤 새 결과를 검토해 주세요."
-            : "검토 수락은 금액 확인 결과를 확인했다는 기록입니다. 같은 배송지 주문의 모든 상품이 검증되면 실제 주문 확정 버튼이 표시됩니다."}
+          {blockedReason}
         </div>
       )}
     </div>

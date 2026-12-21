@@ -27,7 +27,7 @@ import { prepareHttpJob, runQueueVendor } from '../worker/order-runner/b2b-queue
 import { workerHarness } from './helpers/order-worker-harness.mjs';
 import { dispatcherHarness } from './helpers/order-dispatcher-harness.mjs';
 
-async function screen({ centerQueue } = {}) {
+async function screen({ centerQueue, rejectPatch } = {}) {
   const source = await readFile('app/order-ops-app.tsx', 'utf8');
   const ast = ts.createSourceFile('screen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let cursor = 0;
@@ -45,6 +45,7 @@ async function screen({ centerQueue } = {}) {
     getOrderJob: async id => saved.find(job => job.id === id),
     updateOrderJob: async (...args) => {
       writes.push(args);
+      if (rejectPatch?.(args[1])) throw new Error('모의 검토 저장 실패');
       if (centerQueue) {
         const root = { jobs: Object.fromEntries(saved.map(job => [job.id, job])), 'center-queue': centerQueue };
         centerQueueModule.updateJobWithCenters(root, args[0], args[1], new Date().toISOString());
@@ -344,7 +345,42 @@ test('우편번호의 애매한 복수 결과 사유와 특이사항을 실제 �
   assert.match(html, /보류/);
 });
 
-test('보필 1주문은 실제 화면 준비→검토 수락→내용 승인→모의 HTTP 제출→원장·주문번호 기록을 끝까지 거친다', async () => {
+test('주문하기는 승인 코드·최신 정상 보필 결과만 허용하며 검토 저장 실패 뒤 제출하지 않는다', async () => {
+  const fixture = () => ({ id: 'two-step', filename: '모의.xlsx', sourceSystem: '보필', status: 'AWAITING_REVIEW',
+    selectedSheet: '발주', sourceWorkbook: { filename: '모의.xlsx', sheets: [{ name: '발주', state: 'visible' }] },
+    rows: [{ lineNo: 2, sourceSheet: '발주', sourceSystem: '보필', productName: 'BFSH10', quantity: '1', status: 'READY' }],
+    report: { totalRows: 1, successRows: 1, failedRows: 0, holdRows: 0, canSubmit: true, transport: 'HTTP',
+      finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 확인' }] } });
+  const cases = [
+    ['승인 코드', job => job, ''],
+    ['보류', job => ({ ...job, report: { ...job.report, holdRows: 1 } })],
+    ['실패', job => ({ ...job, report: { ...job.report, failedRows: 1 } })],
+    ['행별 보류', job => ({ ...job, report: { ...job.report, details: [{ lineNo: 2, status: 'HOLD', reason: '모의 보류' }] } })],
+    ['오래된 결과', job => ({ ...job, report: { ...job.report, finishedAt: '2000-01-01T00:00:00Z' } })],
+    ['미완료', job => ({ ...job, report: { ...job.report, canSubmit: false } })],
+    ['이로움', job => ({ ...job, sourceSystem: '이로움' })],
+    ['처리 중', job => ({ ...job, status: 'SUBMIT_QUEUED' })],
+    ['보류 작업', job => ({ ...job, status: 'HOLD' })],
+  ];
+  for (const [name, change, code = '모의승인'] of cases) {
+    const app = await screen(); app.render(); app.saved.push(change(fixture()));
+    await app.context.screenActions.openJob('two-step'); app.render();
+    await app.context.screenActions.queueFinalSubmission(code);
+    assert.equal(app.writes.length, 0, name);
+  }
+  const app = await screen({ rejectPatch: patch => patch.status === 'REVIEWED' });
+  app.render(); app.saved.push(fixture());
+  await app.context.screenActions.openJob('two-step'); app.render();
+  await app.context.screenActions.queueFinalSubmission('모의승인');
+  assert.equal(app.saved[0].status, 'AWAITING_REVIEW');
+  assert.deepEqual(app.writes.map(([, patch]) => patch.status), ['REVIEWED']);
+  const html = renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, {
+    job: { ...fixture(), report: { ...fixture().report, holdRows: 1 } }, loading: false, onDecision: () => {}, onFinalSubmit: () => {} }));
+  assert.match(html, /보류 1건·실패 0건이 있어 주문할 수 없습니다/);
+  assert.doesNotMatch(html, /2단계 · 주문하기/);
+});
+
+test('보필 1주문은 금액 확인→주문하기 한 번으로 검토·내용 승인→모의 HTTP 제출→원장·주문번호 기록을 끝까지 거친다', async () => {
   const app = await screen(); app.render();
   const filename = '20261113_보필_모의.xlsx';
   const id = 'bofeel-e2e';
@@ -403,14 +439,14 @@ test('보필 1주문은 실제 화면 준비→검토 수락→내용 승인→�
   const panel = job => renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, { job, loading: false, onDecision: () => {}, onFinalSubmit: () => {} }));
   assert.match(panel(app.saved[0]), /배송지 묶음 1/);
   assert.match(panel(app.saved[0]), /BFSH10/);
+  assert.match(panel(app.saved[0]), /2단계 · 주문하기/);
+  assert.doesNotMatch(panel(app.saved[0]), />검토 수락</);
+  const writesBeforeApproval = app.writes.length;
   await app.context.screenActions.queueFinalSubmission(key);
-  assert.equal(app.saved[0].status, 'AWAITING_REVIEW');
-  await app.context.screenActions.reviewWorkerResult('ACCEPTED'); app.render();
-  assert.equal(app.saved[0].status, 'REVIEWED');
-  // 승인 버튼이 실제 패널의 대상 조건을 통과한다.
-  assert.match(panel(app.saved[0]), /실제 주문 확정/);
-  await app.context.screenActions.queueFinalSubmission(key);
+  assert.deepEqual(app.writes.slice(writesBeforeApproval).map(([, patch]) => patch.status), ['REVIEWED', 'SUBMIT_QUEUED']);
   assert.equal(app.saved[0].status, 'SUBMIT_QUEUED');
+  assert.equal(app.saved[0].dashboardReview.decision, 'ACCEPTED');
+  assert.equal(app.saved[0].dashboardReview.finalSubmissionApproved, true);
   assert.equal(app.saved[0].dashboardReview.reviewedFromStatus, 'REVIEWED');
   assert.match(app.saved[0].dashboardReview.contentApprovalProof, /^[a-f0-9]{64}$/);
   dispatchWorker(id);
