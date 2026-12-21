@@ -13,8 +13,9 @@ const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').
 export function classifyOrderRow(row, suppliers = supplierData, products = productData) {
   const name = norm(row.productName ?? row['품명']);
   const learned = lookupSupplierByProduct(name, norm(row.option ?? row['옵션']), suppliers);
+  // supplierSignal:false 품목은 그 업체 발주서에 있을 때만 주문 가능하게 연결한 예외라 발주처 판정 근거로 쓰지 않는다.
   const mappedVendors = Object.entries(products).filter(([vendor, items]) => Array.isArray(items) && items.some(item =>
-    item.names.some(alias => name === alias || (!/부품|캡|발걸이|쿠션/.test(name) &&
+    item.supplierSignal !== false && item.names.some(alias => name === alias || (!/부품|캡|발걸이|쿠션/.test(name) &&
       (name.startsWith(alias + ' / ') || (name.startsWith(alias + '(') && name.endsWith(')')) ||
       (vendor === 'bofeel' && (name.startsWith(alias + ' ') || name.startsWith(alias + '/'))))))))
     .map(([vendor]) => vendor);

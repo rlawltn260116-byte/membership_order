@@ -631,3 +631,10 @@ test("보필 나머지 주소가 비면 '-'로 채우고 입력값이 있으면 
   const eroum = planOrders(job([row({ addressDetail: "" })])).rows[0];
   assert.equal(eroum.recipient.detail, "");
 });
+
+test("사용자가 2026-12-21 보필 발주로 정한 SLT-10은 보필몰 상품·색상 옵션에 연결한다", () => {
+  assert.deepEqual(mapProduct("bofeel", { productName: "성인용보행기 SLT-10", option: "블랙", quantity: 2 }),
+    { status: "READY", model: "SLT-10", productId: "1000000574", optionName: "블랙", optionId: "6980" });
+  assert.equal(mapProduct("bofeel", { productName: "SLT10", option: "오렌지", quantity: 1 }).optionId, "6981");
+  assert.equal(mapProduct("bofeel", { productName: "SLT-10", option: "초록", quantity: 1 }).status, "HOLD");
+});
