@@ -18,6 +18,7 @@ import * as policy from '../worker/order-runner/workbook-policy.mjs';
 import * as schedule from '../worker/order-runner/schedule.mjs';
 import * as vendorBoardModule from '../worker/order-runner/vendor-board.mjs';
 import * as jobStageModule from '../worker/order-runner/job-stage.mjs';
+import * as reviewDisplayModule from '../worker/order-runner/review-display.mjs';
 import * as centerQueueModule from '../worker/order-runner/center-queue.mjs';
 import supplierData from '../worker/order-runner/data/supplier-map.json' with { type: 'json' };
 import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH } from '../worker/order-runner/b2b-destination.mjs';
@@ -37,7 +38,7 @@ async function screen({ centerQueue, rejectPatch } = {}) {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...reviewDisplayModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,
@@ -343,6 +344,28 @@ test('우편번호의 애매한 복수 결과 사유와 특이사항을 실제 �
   assert.match(html, /특이사항: 우편번호 보류/);
   assert.match(html, /일치하는 결과가 2건 이상/);
   assert.match(html, /보류/);
+});
+
+test('금액 확인 화면은 발주서를 대조하고 묶음 총액을 한 번만 표시한다', async () => {
+  const app = await screen();
+  const reason = '검증 완료. 결제금액 1006000원, 배송비 0원.';
+  const job = { sourceSystem: '보필', status: 'HOLD', rows: [
+    { lineNo: 8, orderId: '가상주문B', recipientName: '가상수취인', recipientPhone: '01000000000', address: '가상시 모의로 1', addressDetail: '가상동 2호', productName: '가상품목B', option: '모의색상B', quantity: '2', memo: '모의 메모', destination: '가상납품처' },
+    { lineNo: 3, orderId: '가상주문A', productName: '가상품목A', quantity: '1' },
+  ], report: { totalRows: 3, successRows: 2, holdRows: 1, failedRows: 0, finishedAt: new Date().toISOString(), details: [
+    { lineNo: 3, status: 'READY', vendor: 'bofeel', orderGroup: 1, reason, productId: 'TEST-A', optionName: '모의확정A', postcodeDecision: '가상 우편번호 확정' },
+    { lineNo: 8, status: 'HOLD', vendor: 'bofeel', orderGroup: 1, reason, productId: 'TEST-B', optionName: '모의확정B', unitPrice: 5000, quantity: 2 },
+    { lineNo: 10, status: 'READY', reason: '개별 확인' },
+  ] } };
+  const snapshot = JSON.stringify(job);
+  const html = renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, { job, loading: false, onDecision: () => {}, onFinalSubmit: () => assert.fail('제출 금지') }));
+  assert.equal((html.match(/배송지 묶음 1/g) || []).length, 1);
+  assert.equal((html.match(/결제금액 1,006,000원/g) || []).length, 1);
+  assert.equal((html.match(/배송비 0원/g) || []).length, 1);
+  assert.match(html, /배송지 묶음 1<\/h4><span[^>]*>보류<\/span>/);
+  for (const text of ['가상주문B', '가상수취인', '01000000000', '가상동 2호', '가상품목B', '모의색상B', '모의 메모', '가상납품처', 'TEST-B', '모의확정B', '가상 우편번호 확정', '10,000원', '개별 확인']) assert.ok(html.includes(text), text);
+  assert.equal((html.match(/상품 금액/g) || []).length, 1);
+  assert.equal(JSON.stringify(job), snapshot);
 });
 
 test('주문하기는 승인 코드·최신 정상 보필 결과만 허용하며 검토 저장 실패 뒤 제출하지 않는다', async () => {
