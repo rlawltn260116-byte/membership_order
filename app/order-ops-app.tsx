@@ -75,6 +75,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs, getWorkerStatus } from "@/lib/firebase-order-ops";
 import { currentActor } from "@/lib/firebase-auth";
+import { getLoginStop, resumeLoginStop, type LoginStop } from "@/lib/firebase-order-ops";
 import InventoryRegistrationPage from "./inventory-registration-page";
 import CenterOrderQueue from "./center-order-queue";
 import ImsMailPage from "./ims-mail-page";
@@ -1253,6 +1254,8 @@ export default function OrderOpsApp() {
   const [vendorNotice, setVendorNotice] = useState("");
   const [vendorNoOrders, setVendorNoOrders] = useState<VendorNoOrderRecord[]>([]);
   const [workerStatus, setWorkerStatus] = useState<{ lastSeenAt?: string; state?: string } | null>(null);
+  const [loginStop, setLoginStop] = useState<LoginStop | null>(null);
+  const [resumingLogin, setResumingLogin] = useState(false);
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(() => new Set());
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   useEffect(() => {
@@ -1336,6 +1339,7 @@ export default function OrderOpsApp() {
       setJobs(refreshedJobs);
       setVendorNoOrders(noOrders);
       setWorkerStatus(heartbeat ?? null);
+      try { setLoginStop(await getLoginStop()); } catch { /* 마지막으로 확인한 정지 알림을 유지한다. */ }
       if (generation !== uploadGeneration.current || hasUpload.current) return;
       if (activeJob) {
         const refreshedActiveJob = refreshedJobs.find((job) => job.id === activeJob.id);
@@ -1727,6 +1731,19 @@ export default function OrderOpsApp() {
         <div className="mt-6 border-t border-[#d5dae1] px-3 pt-4 text-xs leading-5 text-slate-600">아마란스 직접 연동<span className="block text-slate-600">연결 준비 중 · 현재 엑셀 접수 지원</span></div>
       </aside>
       <div className="ops-content flex min-w-0 flex-col gap-4 p-3 sm:p-4 xl:p-5">
+        {loginStop?.paused && <div role="alert" className="rounded-xl border-2 border-red-600 bg-red-50 p-4 text-red-950">
+          <p className="text-lg font-bold">보필 자동 주문이 멈췄습니다</p>
+          <p>멈춘 시각: {formatDateTime(loginStop.at)}</p>
+          <p>{{ server_rejected: '보필몰에서 로그인을 거절했습니다.', stop_signal: '계정 잠금·실패 횟수 안내 또는 추가 인증이 감지되었습니다.', protocol_changed: '로그인 화면이나 응답 형식이 달라졌습니다.', verification_failed: '로그인 성공을 확인할 수 없습니다.' }[loginStop.reason] || '로그인 결과를 확인할 수 없습니다.'}</p>
+          <p className="my-2">보필몰에 직접 로그인해 비밀번호를 확인하세요. 필요하면 회사 PC에 새 비밀번호를 등록하세요. 새 값은 다음 작업에서 읽으므로 감시기를 재시작할 필요가 없습니다. 대기 작업은 그대로 보관됩니다.</p>
+          <Button disabled={resumingLogin || !!loginStop.resumeRequest} onClick={async () => {
+            if (!window.confirm('보필몰 직접 로그인과 회사 PC 비밀번호 등록을 확인했습니까? 자동 주문을 다시 켭니다.')) return;
+            setResumingLogin(true);
+            try { await resumeLoginStop(loginStop.id); setMessage('다시 켜기를 요청했습니다. 회사 PC가 확인하면 대기 작업을 이어갑니다.'); await loadJobs(true); }
+            catch { setMessage('다시 켜기 요청을 저장하지 못했습니다. 허용 계정과 정지 상태를 확인하세요.'); }
+            finally { setResumingLogin(false); }
+          }}>{loginStop.resumeRequest ? '회사 PC 확인 대기' : '다시 켜기'}</Button>
+        </div>}
         <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3">
             <div>

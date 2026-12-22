@@ -11,7 +11,7 @@ import urllib.parse
 
 from http_cart import (CartRow, Document, OrderDraft, build_order_draft, controls,
                        one, parse_cart, replace, serialize, values)
-from http_login_draft import LoginError, StopSignalError
+from http_login_draft import LoginError, StopSignalError, LoginTransportError, persist_login_stop
 from http_preparation import PreparationSession, eroum_product_fields
 from http_submission import submit_prepared, submit_vendor_allowed
 from http_amounts import quote_request, verify_eroum, verify_bofeel
@@ -411,6 +411,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
             except Exception as error:
                 interrupted = True
                 stop_requested = isinstance(error, StopSignalError)
+                if stop_requested:
+                    persist_login_stop()
                 # 실패 뒤 다음 그룹 요청을 보내지 않는다. 원문·예외에는 고객정보가 섞일 수 있다.
                 for pending_index, pending in enumerate(groups[index:], start=index):
                     for row in pending['rows']:
@@ -425,6 +427,7 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                             (vendor == 'bofeel' or len(groups) == len(groups[0]['rows']) == 1) and
                             all(d.report.get('submission_ready') is True for d in drafts))
         emit({'event': 'prepared', 'details': details, 'submissionReady': submission_ready,
+              'loginStop': stop_requested, 'loginStopReason': 'stop_signal' if stop_requested else 'uncertain',
               'sourceKey': groups[0]['rows'][0]['sourceKey'] if len(groups) == 1 and len(groups[0]['rows']) == 1 else '',
               'sourceKeys': [r['sourceKey'] for r in groups[0]['rows']] if len(groups) == 1 else [],
               'finalEmpty': not interrupted and session.created_row is None,
@@ -438,8 +441,12 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 emit({'event': 'submitted', **result})
     except Exception as error:
         stop_requested = isinstance(error, StopSignalError)
+        if stop_requested:
+            persist_login_stop()
         reason = safe_failure(error, stage)
         emit({'event': 'prepared', 'submissionReady': False, 'reason': reason,
+              'loginStop': stop_requested or (stage == 'LOGIN' and not (isinstance(error, LoginTransportError) and session.login_stage == 'login_form')),
+              'loginStopReason': 'stop_signal' if stop_requested else getattr(error, 'kind', 'uncertain') if stage == 'LOGIN' else 'uncertain',
               'details': [{'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor, 'reason': reason}
                           for group in groups for row in group['rows']]})
     finally:
@@ -463,7 +470,10 @@ def main():
         run(args.vendor, payload['groups'], os.environ, execution_mode=payload.get('executionMode', 'PREPARE'))
         return 0
     except Exception as error:
+        if isinstance(error, StopSignalError):
+            persist_login_stop()
         emit({'event': 'prepared', 'details': [], 'submissionReady': False,
+              'loginStop': isinstance(error, StopSignalError), 'loginStopReason': 'stop_signal',
               'reason': safe_failure(error, 'INPUT_OR_CLEANUP')})
         return 1
 

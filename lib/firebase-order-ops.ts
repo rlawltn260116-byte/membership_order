@@ -1,6 +1,6 @@
 import { createJobWithCenters, updateJobWithCenters, uploadCenterEntries, createCenterOnlyJob, removeCenterRow, excludeHeldCenterEntry, deleteJobWithCenters, deleteJobsWithCenters, type CenterEntry, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
 
-import { databaseRequest } from './firebase-auth';
+import { databaseRequest, allowedOperatorId } from './firebase-auth';
 const ROOT = "order-ops";
 
 // 기존 orderByKey().limitToLast(100) 큐와 같은 시간순 Firebase push 키를 만든다.
@@ -102,6 +102,17 @@ export async function excludeHeldCenter(id: string) {
 // 회사 PC 감시기가 주기적으로 남기는 마지막 응답(하트비트). 값이 없으면 null.
 export async function getWorkerStatus() {
   return await request<{ lastSeenAt?: string; state?: string } | null>("worker-status/local-daemon");
+}
+
+export type LoginStop = { id: string; paused: boolean; at: string; reason: string; resumeRequest?: { stopId: string; by: string; at: string } };
+export async function getLoginStop() { return await request<LoginStop | null>('login-guard'); }
+export async function resumeLoginStop(stopId: string) {
+  const by = await allowedOperatorId();
+  await transact(root => {
+    const stop = root['login-guard'] as LoginStop | undefined;
+    if (!stop?.paused || stop.id !== stopId || stop.resumeRequest) throw new Error('이미 처리했거나 정지 상태가 바뀌었습니다. 새로고침하세요.');
+    return { ...root, 'login-guard': { ...stop, resumeRequest: { stopId, by, at: new Date().toISOString() } } };
+  });
 }
 
 // 발주없음 표시 목록. 키는 날짜와 회차를 인코딩한 값이고 값에 날짜·회차 키가 들어 있다.

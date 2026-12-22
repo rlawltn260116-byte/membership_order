@@ -24,6 +24,7 @@ const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, rea
   submissionReady: value.submissionReady === true });
 
 export async function runQueueVendor(vendor, groups, { env = process.env, spawn = nodeSpawn, onPrepared, submitMode = false, timeoutMs = 180_000 } = {}) {
+  if (env.LOCAL_LOGIN_BLOCKED === 'true') return { details: [], reason: '로그인 확인이 필요하여 자동 주문을 멈췄습니다.' };
   if (vendor !== "bofeel" || (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체입니다." };
   if (env.ENABLE_B2B_HTTP_CART !== "true") return { details: [], reason: "HTTP 준비 기능이 꺼져 있습니다." };
   if (!CREDENTIAL_SECRETS[vendor]?.every((key) => env[key])) return { details: [], reason: "업체 로그인 설정이 없습니다." };
@@ -69,6 +70,10 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
         const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
         let event;
         try { event = JSON.parse(line); } catch { fail(); return; }
+        if (event.loginStop === true) {
+          env.LOCAL_LOGIN_BLOCKED = 'true';
+          process.send?.({ type: 'LOGIN_STOP', reason: ['server_rejected', 'stop_signal', 'protocol_changed', 'verification_failed'].includes(event.loginStopReason) ? event.loginStopReason : 'uncertain' });
+        }
         if (event.event === "submitted") {
           submitted?.({ state: event.state, orderNumber: event.orderNumber,
             ...(typeof event.diag === "string" && /^[^\d@]{1,80}$/.test(event.diag) ? { diag: event.diag } : {}) });

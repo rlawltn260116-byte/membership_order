@@ -19,7 +19,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const PREPARATION_SCRIPT = join(here, "http_preparation.py");
 const TIMEOUT_MS = 180_000;
 // 자식 프로세스에 넘기는 일반 환경변수. Firebase·승인 키·GitHub 토큰 같은 다른 비밀값은 넘기지 않는다.
-const PASSTHROUGH = ["PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "LANG"];
+const PASSTHROUGH = ["PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "LANG", "LOCAL_LOGIN_GUARD_FILE"];
 
 export function isEnabled(env = process.env) {
   return env[ENABLE_FLAG] === "true";

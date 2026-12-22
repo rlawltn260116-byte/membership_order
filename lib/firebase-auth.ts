@@ -44,3 +44,9 @@ export async function allowedUser(user: User) {
   if (!response.ok) throw new Error('허용 계정을 확인할 수 없습니다.');
   return await response.json() === true;
 }
+
+export async function allowedOperatorId() {
+  const user = auth().currentUser;
+  if (!user || !await allowedUser(user)) throw new Error('허용된 계정만 다시 켤 수 있습니다.');
+  return user.uid;
+}

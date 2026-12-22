@@ -22,7 +22,7 @@ test('모의 spawn: 단일 실행·중복 이벤트 억제·새 요청 허용·�
   const children = [], logs = [];
   const journal = { data: { seen: {}, active: null }, save() {} };
   const dispatcher = createDispatcher({ env: { BOFEEL_LOGIN_PASSWORD: 'secret' }, journal, database: {}, log: (...args) => logs.push(args), recover: async () => {}, spawnWorker(command, args, options) {
-    assert.equal(options.windowsHide, true); assert.equal(options.stdio, 'ignore');
+    assert.equal(options.windowsHide, true); assert.deepEqual(options.stdio, ['ignore', 'ignore', 'ignore', 'ipc']);
     const child = new EventEmitter(); child.pid = 123; children.push(child); return child;
   } });
   dispatcher.update('a', job()); dispatcher.update('b', job());

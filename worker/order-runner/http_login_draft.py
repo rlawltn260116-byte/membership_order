@@ -9,6 +9,8 @@ import json
 import os
 import gzip
 import re
+import uuid
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +45,21 @@ class LoginTransportError(LoginError):
 class StopSignalError(LoginError):
     """추가 요청 없이 즉시 멈춰야 하는 사이트 신호."""
     kind = 'stop_signal'
+
+
+def persist_login_stop(reason='stop_signal'):
+    """로그인 뒤 차단 신호도 PC에 남긴다. 저장 실패는 IPC 정지로 보완한다."""
+    path = os.environ.get('LOCAL_LOGIN_GUARD_FILE')
+    if not path:
+        return
+    try:
+        with open(path, 'x', encoding='utf-8') as target:
+            json.dump({'id': str(uuid.uuid4()), 'paused': True,
+                       'at': datetime.now(timezone.utc).isoformat(), 'reason': reason}, target)
+            target.flush()
+            os.fsync(target.fileno())
+    except OSError:
+        pass
 
 
 def login_response_summary(data):
@@ -123,6 +140,7 @@ def check_stop_signal(text):
                '계정 잠금', '잠긴 계정', '캡차', '자동입력 방지문자')
     if any(marker in text.lower() for marker in markers) or re.search(
             r'(?:로그인|비밀번호|인증)[^<>\n]{0,30}(?:실패|오류)[^<>\n]{0,20}(?:횟수|\d+\s*회)', text):
+        persist_login_stop()
         raise StopSignalError('실패 횟수·잠금·캡차·추가 인증 또는 차단 신호로 중단')
 
 
@@ -195,7 +213,7 @@ class VendorHttpSession:
                         raise LoginError('추가 조회 리다이렉트 중단')
                     return ''
                 if status != 200:
-                    raise LoginTransportError('비정상 HTTP 응답으로 중단')
+                    raise LoginProtocolError('로그인 HTTP 응답을 확인할 수 없어 중단')
                 raw = response.read()
                 if response.headers.get('Content-Encoding', '').lower() == 'gzip':
                     raw = gzip.decompress(raw)
@@ -213,10 +231,37 @@ class VendorHttpSession:
         if self.attempted:
             raise LoginError('자동 재시도 금지')
         self.attempted = True
+        guard_file = os.environ.get('LOCAL_LOGIN_GUARD_FILE') if self.vendor == 'bofeel' else None
+        if guard_file:
+            # 요청 전에 저장하여 비정상 종료 뒤에도 다음 로그인을 금지한다.
+            record = {'id': str(uuid.uuid4()), 'paused': True,
+                      'at': datetime.now(timezone.utc).isoformat(), 'reason': 'uncertain'}
+            try:
+                with open(guard_file, 'x', encoding='utf-8') as target:
+                    json.dump(record, target)
+                    target.flush()
+                    os.fsync(target.fileno())
+            except OSError:
+                raise LoginError('로그인 정지 기록 확인 필요') from None
         try:
-            return self._login_once(username, password)
+            result = self._login_once(username, password)
+            if guard_file:
+                os.unlink(guard_file)
+            return result
         except LoginError as error:
             self.diagnostics.append({'login_stage': self.login_stage, 'error_kind': error.kind})
+            if guard_file:
+                if isinstance(error, LoginTransportError) and self.login_stage == 'login_form':
+                    os.unlink(guard_file)  # 인증 요청 전 연결 실패: 해당 작업만 중단.
+                else:
+                    record['reason'] = error.kind if error.kind in ('server_rejected', 'stop_signal', 'protocol_changed', 'verification_failed') else 'uncertain'
+                    try:
+                        with open(guard_file, 'w', encoding='utf-8') as target:
+                            json.dump(record, target)
+                            target.flush()
+                            os.fsync(target.fileno())
+                    except OSError:
+                        pass  # 최초 기록 또는 손상된 파일도 정지로 처리한다.
             raise
 
     def _login_once(self, username, password):

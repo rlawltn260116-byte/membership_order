@@ -25,6 +25,14 @@ function fakeChild(prepared = event, reply = true) {
   return child;
 }
 
+test('로그인 정지 신호 뒤 같은 워커의 다음 묶음은 Python 요청 0회', async () => {
+  const localEnv = { ...env }; let requests = 0;
+  const spawn = () => { requests++; return fakeChild({ ...event, loginStop: true, loginStopReason: 'server_rejected', submissionReady: false }); };
+  await runQueueVendor('bofeel', groups, { env: localEnv, spawn });
+  await runQueueVendor('bofeel', groups, { env: localEnv, spawn });
+  assert.equal(requests, 1); assert.equal(localEnv.LOCAL_LOGIN_BLOCKED, 'true');
+});
+
 test("PREPARE는 부모 제출 플래그가 있어도 자식에게 넘기지 않는다", async () => {
   const child = fakeChild(); let childEnv;
   const result = await runQueueVendor("bofeel", groups, { env, spawn: (_, __, options) => { childEnv = options.env; return child; } });

@@ -63,7 +63,7 @@ class LoginTests(unittest.TestCase):
         for value, kind in [(None, 'null'), (False, 'boolean'), (0, 'number'), ('mock', 'string'), ([], 'array'), ({}, 'object')]:
             self.assertEqual(login_response_summary({'code': value}), dict(code_type=kind, message_type='absent'))
 
-    def test_http_and_connection_failures_are_transport_errors_without_retry(self):
+    def test_connection_failures_are_transport_but_http_responses_are_protocol_errors(self):
         for failure in [urllib.error.URLError('private-network-detail'), TimeoutError('private-network-detail')]:
             session = VendorHttpSession('bofeel')
             with patch.object(session.opener, 'open', side_effect=failure) as request:
@@ -77,7 +77,7 @@ class LoginTests(unittest.TestCase):
         response.code = 503
         response.headers = Message()
         with patch.object(session.opener, 'open', return_value=response) as request:
-            with self.assertRaises(LoginTransportError):
+            with self.assertRaises(LoginProtocolError):
                 session.login('mock', 'mock')
             self.assertEqual(request.call_count, 1)
         self.assertEqual(session.trace[-1]['status'], 503)

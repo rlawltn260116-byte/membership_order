@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { updateJobWithCenters } from './center-queue.mjs';
 import { defaultEnvFile, loadEnvironmentDetailed, SecretVaultError } from './secret-vault.mjs';
+import { createLoginGuard } from './login-guard.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export { defaultEnvFile };
@@ -82,16 +83,29 @@ export function startHeartbeat({ database, queuePath, isBusy = () => false, inte
   return { beat, timer };
 }
 
-export function createDispatcher({ database, env, spawnWorker = spawn, journal, log, recover = recoverAttempt }) {
+// 로그인 정지 확인 간격. 새 작업을 시작하기 직전에는 간격과 관계없이 항상 확인한다.
+export const LOGIN_GUARD_RECHECK_MS = 10_000;
+export function createDispatcher({ database, env, spawnWorker = spawn, journal, log, recover = recoverAttempt, loginGuard, refreshEnvironment = () => env, now = Date.now }) {
   const jobs = new Map();
-  let busy = false, stopped = false;
+  let busy = false, stopped = false, guardBlocked = false, guardCheckedAt = -Infinity;
+  const waiting = () => [...jobs].some(([id, job]) => eligible(id, job, env) && journal.data.seen[id] !== generation(job));
+  async function loginBlocked() {
+    guardBlocked = await loginGuard.blocked();
+    guardCheckedAt = now();
+    return guardBlocked;
+  }
   async function drain() {
     if (busy || stopped) return;
+    // 할 일이 없거나 이미 멈춘 동안에는 1초마다 DB를 읽고 쓰지 않는다. 멈춤은 다시 확인할 때까지 유지된다.
+    if (loginGuard && (guardBlocked || !waiting()) && now() - guardCheckedAt < LOGIN_GUARD_RECHECK_MS) return;
     busy = true;
     try {
+      if (loginGuard && await loginBlocked()) return;
       for (const [id, job] of [...jobs].sort(([a], [b]) => a.localeCompare(b))) {
         if (stopped) break;
         if (!eligible(id, job, env) || journal.data.seen[id] === generation(job)) continue;
+        if (loginGuard && await loginBlocked()) break;
+        const workerEnv = refreshEnvironment();
         const started = Date.now();
         const attempt = { id, token: randomUUID(), generation: generation(job), pid: null };
         // 시작 전 디스크에 기록. 이 사이 죽으면 자동 복구 대신 운영자 확인을 요구한다.
@@ -103,14 +117,16 @@ export function createDispatcher({ database, env, spawnWorker = spawn, journal, 
           let child;
           try {
             child = spawnWorker(process.execPath, [join(here, 'dist/index.js')], {
-              cwd: here, env: { ...env, ORDER_JOB_ID: id, LOCAL_DAEMON_ATTEMPT: attempt.token }, windowsHide: true, stdio: 'ignore',
+              cwd: here, env: { ...workerEnv, ORDER_JOB_ID: id, LOCAL_DAEMON_ATTEMPT: attempt.token }, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
             });
             attempt.pid = child.pid || null;
             journal.save();
           } catch { reject(new Error('워커 시작 실패')); return; }
           child.once('error', () => reject(new Error('워커 시작 실패')));
+          child.on('message', message => { if (message?.type === 'LOGIN_STOP') loginGuard?.trip(message.reason); });
           child.once('close', done);
         });
+        if (loginGuard) await loginBlocked();
         const interrupted = await recover(database, env.FIREBASE_QUEUE_PATH || 'order-ops/jobs', attempt);
         journal.data.active = null;
         if (interrupted) journal.data.blocked = true;
@@ -177,7 +193,10 @@ export async function main() {
     journal.save();
     if (interrupted) stop('DAEMON_BLOCKED');
   }
-  const dispatcher = createDispatcher({ database, env, journal, log });
+  const guardFile = join(localDir, 'login-stop.json');
+  const loginGuard = createLoginGuard({ database, queuePath, file: guardFile });
+  const dispatcher = createDispatcher({ database, env, journal, log, loginGuard,
+    refreshEnvironment: () => ({ ...loadEnvironment(process.argv[2] || defaultEnvFile), LOCAL_LOGIN_GUARD_FILE: guardFile }) });
   const fail = () => { log('', 'DAEMON_FAILED', 0); process.exit(1); };
   const stopFile = join(localDir, 'local-daemon-stop');
   const tick = () => {
