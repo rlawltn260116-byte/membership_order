@@ -9,6 +9,7 @@ import { workbookProblem } from "./workbook-policy.mjs";
 import { lookupBofeelPostcodes } from "./b2b-postcode-lookup.mjs";
 import { classifyOrderRow, isPartsOrder } from "./order-classification.mjs";
 import { analyzeDestination, centerOrderContext } from "./b2b-destination.mjs";
+import { approvedAmount, groupApprovedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, reason: value.reason,
@@ -18,6 +19,8 @@ const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, rea
   ...(value.vendor !== undefined ? { vendor: value.vendor } : {}),
   ...(value.orderGroup !== undefined ? { orderGroup: value.orderGroup } : {}),
   ...(value.addressMode !== undefined ? { addressMode: value.addressMode } : {}),
+  // 결제금액·배송비는 숫자만 남긴다. 1단계 값은 승인 증명에, 2단계 값은 승인 금액 대조에 쓴다.
+  ...(approvedAmount(value) ? approvedAmount(value) : {}),
   submissionReady: value.submissionReady === true });
 
 export async function runQueueVendor(vendor, groups, { env = process.env, spawn = nodeSpawn, onPrepared, submitMode = false, timeoutMs = 180_000 } = {}) {
@@ -158,9 +161,20 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
       continue;
     }
     const groupIndex = plan.groups.indexOf(batch[0]);
+    let runBatch = batch;
+    if (job.executionMode === "SUBMIT") {
+      // 사람이 본 1단계 금액이 없으면 로그인·장바구니 요청 전에 멈춘다. 있으면 Python이 주문서 금액과 다시 대조한다.
+      const approvedTotal = groupApprovedAmount(job, batch[0].rows.map(row => row.lineNo));
+      if (!approvedTotal) {
+        details.push(...batch[0].rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", submissionState: "HOLD", orderGroup: groupIndex + 1, reason: APPROVED_AMOUNT_MISSING })));
+        stopped = true; canSubmit = false;
+        continue;
+      }
+      runBatch = [{ ...batch[0], approvedAmount: approvedTotal }];
+    }
     let result;
     try {
-      result = await runVendor(vendor, batch, { env, submitMode: job.executionMode === "SUBMIT",
+      result = await runVendor(vendor, runBatch, { env, submitMode: job.executionMode === "SUBMIT",
         onPrepared: job.executionMode === "SUBMIT" ? async (prepared, transport) => await submitOnePrepared({ job, prepared, groupIndex, env, reserveLedger, lockRow, record, transport }) : undefined });
     } catch {
       result = { details: [], submissionReady: false, reason: "HTTP 처리 연결 실패로 중단했습니다." };

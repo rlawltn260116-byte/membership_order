@@ -50,6 +50,8 @@ Configure these GitHub Actions secrets before enabling the worker:
 
 상세와 검증 증거: `docs/b2b-http-ordering.md`, `.orca-routing/tasks/enable-bofeel/evidence.json`.
 
+**승인 금액·장바구니·응답 확인 보완 (2026-12-22).** 금액 확인(PREPARE) 결과 행에 묶음별 `settlePrice`(결제금액)·`deliveryCharge`(배송비)를 숫자로 남기고, 내용 승인 증명(`order-approval.mjs`의 `submissionContent`)에 포함한다. 제출(SUBMIT)은 묶음의 승인 금액이 없으면 로그인 전에, 다시 계산한 주문서 금액이 승인 금액과 다르면 담은 행을 정리하고 HOLD한다. 전송 직전에는 장바구니를 다시 읽어 이번 실행이 담은 행과 정확히 같지 않으면 보내지 않는다. 운영 페이지와 회사 PC 감시기는 함께 갱신해야 하며 한쪽만 바뀌면 증명 불일치로 HOLD된다. 로컬 감시기는 약 1분마다 큐 옆 `worker-status/local-daemon`에 시각·실행 여부만 기록하고 운영 페이지가 마지막 응답을 표시한다. 판정 표: `docs/security-review-2026-12-22.md`.
+
 ## Build
 
 Use Node.js 22 locally. The GitHub Actions runner uses the Playwright container image so Chromium is available. The Firebase service account JSON is read from the process environment and is never written into the repository.

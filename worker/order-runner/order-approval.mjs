@@ -1,19 +1,69 @@
 // 브라우저와 서버가 같은 순서로 승인 대상 행을 직렬화한다. 고객정보를 저장하거나 출력하지 않는다.
+
+// 1단계(금액 확인) 보고서의 행별 결제금액·배송비. 사람이 본 금액을 승인 증명과 2단계 대조에 묶는다.
+export function approvedAmount(detail) {
+  const settlePrice = detail?.settlePrice, deliveryCharge = detail?.deliveryCharge;
+  return Number.isSafeInteger(settlePrice) && settlePrice >= 0 && Number.isSafeInteger(deliveryCharge) && deliveryCharge >= 0
+    ? { settlePrice, deliveryCharge } : null;
+}
+
+function detailFor(job, lineNo) {
+  const details = Array.isArray(job?.report?.details) ? job.report.details : [];
+  const matches = details.filter(detail => detail?.lineNo === lineNo);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// 한 배송지 묶음의 모든 행이 같은 1단계 금액을 가져야 한다. 없거나 다르면 null(제출 보류).
+export function groupApprovedAmount(job, lineNos) {
+  if (!Array.isArray(lineNos) || !lineNos.length) return null;
+  const amounts = lineNos.map(lineNo => approvedAmount(detailFor(job, lineNo)));
+  if (amounts.some(amount => !amount)) return null;
+  return amounts.every(amount => amount.settlePrice === amounts[0].settlePrice && amount.deliveryCharge === amounts[0].deliveryCharge)
+    ? amounts[0] : null;
+}
+
+export const APPROVED_AMOUNT_MISSING = "1단계 금액 확인 결과에 결제금액·배송비가 없거나 같은 배송지 안에서 다릅니다. 금액 확인을 다시 실행해 주세요.";
+
+export const APPROVED_AMOUNT_TEXT_MISMATCH = "금액 확인 결과 문구의 결제금액·배송비가 승인 대상 금액과 다릅니다. 금액 확인을 다시 실행해 주세요.";
+
+// 운영 페이지의 주문하기 전 검사. 워커의 묶음별 검사와 같은 규칙(행별 금액 존재, 같은 묶음은 같은 금액)이다.
+export function approvalAmountProblem(job) {
+  const rows = Array.isArray(job?.rows) ? job.rows : [];
+  if (!rows.length) return APPROVED_AMOUNT_MISSING;
+  const groups = new Map();
+  for (const [index, row] of rows.entries()) {
+    const lineNo = row?.lineNo ?? index + 1;
+    const detail = detailFor(job, lineNo);
+    const amount = approvedAmount(detail);
+    if (!amount) return APPROVED_AMOUNT_MISSING;
+    // 화면 문구에 적힌 금액이 승인 대상 숫자와 다르면 사람이 본 금액과 승인 금액이 어긋난 것이라 막는다.
+    for (const match of String(detail.reason ?? "").matchAll(/결제금액\s+([\d,]+)원,\s*배송비\s+([\d,]+)원/g)) {
+      if (Number(match[1].replaceAll(",", "")) !== amount.settlePrice || Number(match[2].replaceAll(",", "")) !== amount.deliveryCharge) return APPROVED_AMOUNT_TEXT_MISMATCH;
+    }
+    const key = Number.isInteger(detail.orderGroup) ? `${detail.vendor ?? ""}:${detail.orderGroup}` : `line:${lineNo}`;
+    groups.set(key, [...(groups.get(key) ?? []), lineNo]);
+  }
+  return [...groups.values()].every(lineNos => groupApprovedAmount(job, lineNos)) ? null : APPROVED_AMOUNT_MISSING;
+}
+
 export function submissionContent(job) {
   const fields = ["lineNo", "sourceSystem", "orderId", "productName", "option", "quantity", "expectedPrice",
     "recipientName", "recipientPhone", "zipcode", "address", "addressDetail", "memo", "destination",
     "주문번호", "납품처", "납품처전화번호", "품명", "주문수량", "비고(내역)"];
   const sheets = (Array.isArray(job.sourceWorkbook?.sheets) ? job.sourceWorkbook.sheets : [])
     .map(sheet => [String(sheet?.name ?? ""), String(sheet?.state ?? "")]);
-  const rows = (job.rows ?? []).map(row => {
+  const rows = (job.rows ?? []).map((row, index) => {
     const data = row.postcodeSearchResponse?.resultData;
     const postcodeEvidence = row.postcodeSearchResponse === undefined ? null : [String(data?.codeData?.code ?? ""),
       (Array.isArray(data?.addressData) ? data.addressData : [])
         .map(item => [item?.roadAddress, item?.groundAddress, item?.zoneCode].map(value => String(value ?? "")))];
+    // 1단계 결제금액·배송비를 고정 위치에 넣는다. 승인 뒤 보고서 금액이 바뀌면 증명이 맞지 않는다.
+    const amount = approvedAmount(detailFor(job, row.lineNo ?? index + 1));
+    const amountEvidence = amount ? [String(amount.settlePrice), String(amount.deliveryCharge)] : null;
     const source = row.sourceWorkbook;
     const centerSource = row.centerQueueId ? [String(row.centerQueueId), String(row.sourceLineNo ?? ''), String(row.selectedSheet ?? ''),
       String(source?.filename ?? ''), (source?.sheets || []).map(sheet => [String(sheet?.name ?? ''), String(sheet?.state ?? '')])] : null;
-    return [[...fields, "sourceFile", "sourceDate", "sourceSheet"].map(key => String(row[key] ?? "")), postcodeEvidence, ...(centerSource ? [centerSource] : [])];
+    return [[...fields, "sourceFile", "sourceDate", "sourceSheet"].map(key => String(row[key] ?? "")), postcodeEvidence, amountEvidence, ...(centerSource ? [centerSource] : [])];
   });
   return JSON.stringify([String(job.sourceSystem ?? ""), String(job.filename ?? job.sourceFile ?? ""), String(job.sourceDate ?? ""),
     String(job.selectedSheet ?? ""), String(job.sourceWorkbook?.filename ?? ""), sheets, rows]);

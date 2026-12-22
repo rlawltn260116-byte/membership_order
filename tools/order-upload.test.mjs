@@ -23,7 +23,7 @@ import * as reviewDisplayModule from '../worker/order-runner/review-display.mjs'
 import * as centerQueueModule from '../worker/order-runner/center-queue.mjs';
 import supplierData from '../worker/order-runner/data/supplier-map.json' with { type: 'json' };
 import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH } from '../worker/order-runner/b2b-destination.mjs';
-import { submissionContent } from '../worker/order-runner/order-approval.mjs';
+import { submissionContent, approvalAmountProblem } from '../worker/order-runner/order-approval.mjs';
 import * as classification from '../worker/order-runner/order-classification.mjs';
 import { prepareHttpJob, runQueueVendor } from '../worker/order-runner/b2b-queue.mjs';
 import { workerHarness } from './helpers/order-worker-harness.mjs';
@@ -39,7 +39,7 @@ async function screen({ centerQueue, rejectPatch } = {}) {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,
@@ -374,7 +374,7 @@ test('주문하기는 승인 코드·최신 정상 보필 결과만 허용하며
     selectedSheet: '발주', sourceWorkbook: { filename: '모의.xlsx', sheets: [{ name: '발주', state: 'visible' }] },
     rows: [{ lineNo: 2, sourceSheet: '발주', sourceSystem: '보필', productName: 'BFSH10', quantity: '1', status: 'READY' }],
     report: { totalRows: 1, successRows: 1, failedRows: 0, holdRows: 0, canSubmit: true, transport: 'HTTP',
-      finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 확인' }] } });
+      finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 확인', settlePrice: 53000, deliveryCharge: 3000 }] } });
   const cases = [
     ['승인 코드', job => job, ''],
     ['보류', job => ({ ...job, report: { ...job.report, holdRows: 1 } })],
@@ -385,6 +385,8 @@ test('주문하기는 승인 코드·최신 정상 보필 결과만 허용하며
     ['이로움', job => ({ ...job, sourceSystem: '이로움' })],
     ['처리 중', job => ({ ...job, status: 'SUBMIT_QUEUED' })],
     ['보류 작업', job => ({ ...job, status: 'HOLD' })],
+    // 1단계 결제금액·배송비가 없는 이전 형식 결과는 승인 증명에 금액을 묶을 수 없어 주문하지 않는다.
+    ['금액 없음', job => ({ ...job, report: { ...job.report, details: [{ lineNo: 2, status: 'READY', reason: '모의 확인' }] } })],
   ];
   for (const [name, change, code = '모의승인'] of cases) {
     const app = await screen(); app.render(); app.saved.push(change(fixture()));
@@ -458,6 +460,8 @@ test('보필 1주문은 금액 확인→주문하기 한 번으로 검토·내�
   const prepareReport = structuredClone(worker.jobs[id].report);
   assert.equal(prepareReport.canSubmit, true);
   assert.match(prepareReport.details[0].postcodeDecision, /확정: 00000/);
+  // 실제 Python 준비 경로가 1단계 결제금액·배송비를 숫자로 남겨 승인 증명에 묶을 수 있다.
+  assert.ok(Number.isSafeInteger(prepareReport.details[0].settlePrice) && Number.isSafeInteger(prepareReport.details[0].deliveryCharge));
   assert.equal(worker.jobs[id].rows[0].postcodeSearchResponse.resultData.addressData[0].zoneCode, '00000');
   await app.context.screenActions.openJob(id); app.render();
   const panel = job => renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, { job, loading: false, onDecision: () => {}, onFinalSubmit: () => {} }));
@@ -494,7 +498,8 @@ test('보필 1주문은 금액 확인→주문하기 한 번으로 검토·내�
   assert.match(worker.jobs.duplicate.report.details[0].reason, /원장/);
   assert.equal(posts, 1);
 
-  const locked = { ...structuredClone(duplicate), id: 'locked', status: 'REVIEWED', executionMode: 'PREPARE', report: prepareReport,
+  const locked = { ...structuredClone(duplicate), id: 'locked', status: 'REVIEWED', executionMode: 'PREPARE',
+    report: { ...prepareReport, details: prepareReport.details.map(detail => ({ ...detail, lineNo: 3 })) },
     rows: duplicate.rows.map(row => ({ ...row, lineNo: 3 })), submission: { rows: { 3: { state: 'SUBMITTING' } } },
     dashboardReview: { decision: 'ACCEPTED', state: 'ACCEPTED' } };
   app.saved.push(locked); worker.jobs.locked = locked;
@@ -525,7 +530,7 @@ test('제출 응답 유실·시간 초과·비정상 종료는 실제 워커 저
     const app = await screen(); app.render();
     const filename = '20261113_보필_모의.xlsx', key = 'mock-approval-key-12345', id = 'unknown-' + mode;
     const report = { totalRows: 1, successRows: 1, failedRows: 0, holdRows: 0, canSubmit: true, transport: 'HTTP',
-      finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 준비' }] };
+      finishedAt: new Date().toISOString(), details: [{ lineNo: 2, status: 'READY', reason: '모의 준비', settlePrice: 53000, deliveryCharge: 3000 }] };
     const job = { id, filename, selectedSheet: '발주', sourceSystem: '보필', status: 'REVIEWED', executionMode: 'PREPARE',
       totalRows: 1, readyRows: 1, failedRows: 0, holdRows: 0, report, dashboardReview: { decision: 'ACCEPTED', state: 'ACCEPTED' },
       sourceWorkbook: { filename, sheets: [{ name: '발주', state: 'visible' }] }, rows: [{
@@ -545,7 +550,7 @@ test('제출 응답 유실·시간 초과·비정상 종료는 실제 워커 저
             if (mode === 'before-submit') return child.emit('close', 1);
             const rows = command.groups.flatMap(group => group.rows);
             child.stdout.write(JSON.stringify({ event: 'prepared', submissionReady: true, cartVerified: true,
-              sourceKeys: rows.map(row => row.sourceKey), details: rows.map(row => ({ lineNo: row.lineNo, status: 'READY', reason: '모의 준비' })) }) + '\n');
+              sourceKeys: rows.map(row => row.sourceKey), details: rows.map(row => ({ lineNo: row.lineNo, status: 'READY', reason: '모의 준비', settlePrice: 53000, deliveryCharge: 3000 })) }) + '\n');
           } else if (command.submit) {
             sends++;
             if (mode === 'close') child.emit('close', 1);

@@ -271,6 +271,26 @@ def prepare_bofeel_group(session, group, *, retain_for_submit=False):
             cleanup_bofeel(session)
 
 
+def draft_amounts(draft):
+    """주문서 초안의 결제금액·배송비. 값이 정확히 하나씩이고 숫자일 때만 돌려준다."""
+    settle, delivery = values(draft.fields, 'settlePrice'), values(draft.fields, 'totalDeliveryCharge')
+    if len(settle) != 1 or len(delivery) != 1 or not re.fullmatch(r'\d{1,15}', settle[0]) or not re.fullmatch(r'\d{1,15}', delivery[0]):
+        return None
+    return {'settlePrice': int(settle[0]), 'deliveryCharge': int(delivery[0])}
+
+
+def check_approved_amount(draft, approved):
+    """2단계(제출) 주문서 금액이 사람이 승인한 1단계 금액과 같은지 본다. 다르면 제출 전에 HOLD한다."""
+    if (not isinstance(approved, dict) or set(approved) != {'settlePrice', 'deliveryCharge'} or
+            any(type(approved[k]) is not int or approved[k] < 0 for k in approved)):
+        raise LoginError('승인된 첫 단계 금액 정보 없음')
+    current = draft_amounts(draft)
+    if current is None:
+        raise LoginError('주문서 결제금액 형식 미확인')
+    if current != approved:
+        raise LoginError('승인 금액과 주문서 금액 불일치')
+
+
 def emit(value):
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
@@ -378,10 +398,13 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 drafts.append(draft)
                 if draft.report.get('submission_ready') is not True:
                     raise LoginError('금액·결제·동의 검증 보류')
+                amounts = draft_amounts(draft) if vendor == 'bofeel' else None
+                if execution_mode == 'SUBMIT':
+                    check_approved_amount(draft, group.get('approvedAmount'))
                 for row in group['rows']:
                     details.append({'lineNo': row['lineNo'], 'status': 'READY', 'productId': row['mapping']['productId'],
                         'quantity': row['quantity'], 'vendor': vendor, 'orderGroup': index + 1,
-                        'addressMode': group['addressMode'], 'submissionReady': True,
+                        'addressMode': group['addressMode'], 'submissionReady': True, **(amounts or {}),
                         'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.' +
                                   (f" 결제금액 {one(draft.fields, 'settlePrice')}원, 배송비 {one(draft.fields, 'totalDeliveryCharge')}원."
                                    if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else '')})

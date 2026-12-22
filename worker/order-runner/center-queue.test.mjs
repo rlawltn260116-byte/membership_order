@@ -234,7 +234,7 @@ test('센터가 포함된 보필 작업도 실제 워커의 검토·내용 승�
     lookupPostcodes: () => assert.fail('모의 자료 외부 검색 금지'),
     runVendor: async (vendor, groups, options) => {
       const rows = groups.flatMap(group => group.rows);
-      const result = { submissionReady: true, sourceKeys: rows.map(row => row.sourceKey), details: rows.map(row => ({ lineNo: row.lineNo, status: 'READY', reason: '모의 준비' })) };
+      const result = { submissionReady: true, sourceKeys: rows.map(row => row.sourceKey), details: rows.map(row => ({ lineNo: row.lineNo, status: 'READY', reason: '모의 준비', settlePrice: 53000, deliveryCharge: 3000 })) };
       if (options.onPrepared) result.submission = await options.onPrepared(result, async () => { sends++; return { state: 'SUBMITTED', orderNumber: 'MOCK-20261117' }; });
       return result;
     } }), root['center-queue']);

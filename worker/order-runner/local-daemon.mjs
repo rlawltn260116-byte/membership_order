@@ -69,6 +69,28 @@ export async function recoverAttempt(database, queuePath, attempt) {
   return result?.committed === true;
 }
 
+// 운영 페이지가 회사 PC의 마지막 응답 시각을 볼 수 있게 큐 옆 경로에 짧은 상태만 남긴다.
+// 작업 내용·고객정보·비밀값은 넣지 않는다. 서비스 계정(Admin SDK)으로만 쓴다.
+export const HEARTBEAT_INTERVAL_MS = 60_000;
+export function heartbeatPath(queuePath = 'order-ops/jobs') {
+  const parts = String(queuePath).split('/').filter(Boolean);
+  if (parts.length < 2) throw new Error('큐 경로 형식 오류');
+  return [...parts.slice(0, -1), 'worker-status', 'local-daemon'].join('/');
+}
+export function heartbeatValue({ busy = false, startedAt, now = new Date() } = {}) {
+  return { lastSeenAt: now.toISOString(), state: busy ? 'RUNNING' : 'IDLE', ...(startedAt ? { startedAt } : {}) };
+}
+export function startHeartbeat({ database, queuePath, isBusy = () => false, intervalMs = HEARTBEAT_INTERVAL_MS, schedule = setInterval, now = () => new Date() }) {
+  const ref = database.ref(heartbeatPath(queuePath));
+  const startedAt = now().toISOString();
+  // 기록 실패는 주문 처리에 영향을 주지 않는다. 페이지는 기록이 오래되면 응답 없음으로 표시한다.
+  const beat = () => Promise.resolve().then(() => ref.set(heartbeatValue({ busy: isBusy(), startedAt, now: now() }))).catch(() => undefined);
+  beat();
+  const timer = schedule(beat, intervalMs);
+  timer?.unref?.();
+  return { beat, timer };
+}
+
 export function createDispatcher({ database, env, spawnWorker = spawn, journal, log, recover = recoverAttempt }) {
   const jobs = new Map();
   let busy = false, stopped = false;
@@ -116,6 +138,7 @@ export function createDispatcher({ database, env, spawnWorker = spawn, journal, 
   return {
     update(id, job) { if (job) jobs.set(id, job); else jobs.delete(id); },
     drain,
+    isBusy() { return busy; },
     stop() { stopped = true; return !busy; },
   };
 }
@@ -167,6 +190,7 @@ export async function main() {
     dispatcher.update(snapshot.key, event === 'child_removed' ? null : snapshot.val()); tick();
   }, fail);
   setInterval(tick, 1000); // 예약 시각 도달도 확인. 큐 읽기는 실시간 구독만 사용한다.
+  startHeartbeat({ database, queuePath, isBusy: () => dispatcher.isBusy() });
   log('', 'DAEMON_READY', 0);
   } catch { log('', 'DAEMON_START_FAILED', 0); throw new Error('감시기 시작 실패'); }
 }

@@ -22,6 +22,18 @@ export async function login() {
 }
 export async function logout() { await signOut(auth()); }
 
+// 승인·검토 기록에 남길 현재 로그인 계정. 로그인 전이거나 설정이 없으면 null(화면은 기본 표기 사용).
+export function currentActor(): { name: string; email: string } | null {
+  try {
+    const user = auth().currentUser;
+    if (!user) return null;
+    const email = user.email ?? '';
+    return { name: user.displayName || email, email };
+  } catch {
+    return null;
+  }
+}
+
 export async function databaseRequest(path: string, init?: RequestInit) {
   const instance = auth();
   return authenticatedRequest(databaseUrl, path, init, () => instance.currentUser);

@@ -1,7 +1,7 @@
 "use client";
 
-import { reviewGroups, reviewReason, formatWon } from "../worker/order-runner/review-display.mjs";
-import { submissionContent } from "../worker/order-runner/order-approval.mjs";
+import { reviewGroups, reviewReason, formatWon, workerHeartbeatView } from "../worker/order-runner/review-display.mjs";
+import { submissionContent, approvalAmountProblem } from "../worker/order-runner/order-approval.mjs";
 import { analyzeDestination, centerOrderContext, RECIPIENT_MAX_LENGTH } from "../worker/order-runner/b2b-destination.mjs";
 import { classifyOrderRow, partitionOrderRows, isPartsOrder, PARTS_ORDER_LABEL, PARTS_ORDER_KIND } from "../worker/order-runner/order-classification.mjs";
 import { inspectWorkbook, selectWorksheet, worksheetMatrix, workbookProblem, duplicateOrderFiles, type SourceWorkbook } from "../worker/order-runner/workbook-policy.mjs";
@@ -73,7 +73,8 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs } from "@/lib/firebase-order-ops";
+import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs, getWorkerStatus } from "@/lib/firebase-order-ops";
+import { currentActor } from "@/lib/firebase-auth";
 import InventoryRegistrationPage from "./inventory-registration-page";
 import CenterOrderQueue from "./center-order-queue";
 import ImsMailPage from "./ims-mail-page";
@@ -177,6 +178,7 @@ type Job = {
     finalSubmissionApproved: boolean;
     updatedAt: string;
     reviewedByName?: string;
+    reviewedByEmail?: string;
     decision?: "ACCEPTED" | "ON_HOLD";
     note?: string;
     finalSubmissionApprovedAt?: string;
@@ -1250,6 +1252,7 @@ export default function OrderOpsApp() {
   const [vendorDialogKey, setVendorDialogKey] = useState<string | null>(null);
   const [vendorNotice, setVendorNotice] = useState("");
   const [vendorNoOrders, setVendorNoOrders] = useState<VendorNoOrderRecord[]>([]);
+  const [workerStatus, setWorkerStatus] = useState<{ lastSeenAt?: string; state?: string } | null>(null);
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(() => new Set());
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   useEffect(() => {
@@ -1326,10 +1329,13 @@ export default function OrderOpsApp() {
     const generation = uploadGeneration.current;
     if (!silent) setLoading(true);
     try {
-      const [data, noOrders] = await Promise.all([listOrderJobs(), listVendorNoOrders()]);
+      // 회사 PC 응답 기록은 보조 정보다. 읽기 실패가 작업 목록 갱신을 막지 않게 한다.
+      const [data, noOrders, heartbeat] = await Promise.all([listOrderJobs(), listVendorNoOrders(),
+        Promise.resolve().then(() => getWorkerStatus()).catch(() => null)]);
       const refreshedJobs = data as Job[];
       setJobs(refreshedJobs);
       setVendorNoOrders(noOrders);
+      setWorkerStatus(heartbeat ?? null);
       if (generation !== uploadGeneration.current || hasUpload.current) return;
       if (activeJob) {
         const refreshedActiveJob = refreshedJobs.find((job) => job.id === activeJob.id);
@@ -1488,6 +1494,7 @@ export default function OrderOpsApp() {
     if (!activeJob?.report || activeJob.status !== "AWAITING_REVIEW") return;
     setLoading(true);
     const reviewedAt = new Date().toISOString();
+    const actor = currentActor();
     try {
       await updateOrderJob(activeJob.id, {
         status: decision === "ACCEPTED" ? "REVIEWED" : "HOLD",
@@ -1496,7 +1503,9 @@ export default function OrderOpsApp() {
           required: false,
           finalSubmissionApproved: false,
           updatedAt: reviewedAt,
-          reviewedByName: "주문 운영자",
+          // 로그인한 Google 계정을 남긴다. 계정을 알 수 없으면 기존 표기를 쓴다.
+          reviewedByName: actor?.name || "주문 운영자",
+          reviewedByEmail: actor?.email || "",
           decision,
           note,
         },
@@ -1569,6 +1578,7 @@ export default function OrderOpsApp() {
     const approvedAt = new Date().toISOString();
     const requestId = window.crypto.randomUUID();
     const auditId = `${Date.now()}-submit-approved`;
+    const actor = currentActor();
     try {
       const proofBytes = new TextEncoder().encode(`${activeJob.id}:${requestId}:${approvalCode}`);
       const proofBuffer = await window.crypto.subtle.digest("SHA-256", proofBytes);
@@ -1583,7 +1593,8 @@ export default function OrderOpsApp() {
         state: "ACCEPTED",
         required: false,
         decision: "ACCEPTED",
-        reviewedByName: "주문 운영자",
+        reviewedByName: actor?.name || "주문 운영자",
+        reviewedByEmail: actor?.email || "",
         finalSubmissionApproved: false,
         updatedAt: approvedAt,
       };
@@ -1609,8 +1620,8 @@ export default function OrderOpsApp() {
           id: auditId,
           jobId: activeJob.id,
           action: "FINAL_SUBMISSION_APPROVED",
-          actorName: "주문 운영자",
-          actorEmail: "",
+          actorName: actor?.name || "주문 운영자",
+          actorEmail: actor?.email || "",
           detail: `${activeJob.sourceSystem} 실제 주문 확정 ${activeJob.report.totalRows}건을 승인했습니다. 요청번호 ${requestId}`,
           createdAt: approvedAt,
         },
@@ -1725,6 +1736,7 @@ export default function OrderOpsApp() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <WorkerHeartbeatBadge status={workerStatus} />
             <Button variant="outline" onClick={() => void loadJobs()} disabled={loading}>
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               새로고침
@@ -1998,6 +2010,18 @@ function AuditLogPanel({ job }: { job: Job | null }) {
 }
 
 // 화면과 클릭 처리에서 같은 조건으로 승인 가능 여부를 확인한다.
+// 회사 PC 감시기의 마지막 응답 시각. 3분 넘게 기록이 없으면 빨간색으로 알린다.
+function WorkerHeartbeatBadge({ status }: { status: { lastSeenAt?: string; state?: string } | null }) {
+  const view = workerHeartbeatView(status);
+  const tone = view.tone === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : view.tone === "stale" ? "border-red-200 bg-red-50 text-red-700" : "border-slate-200 bg-white text-slate-600";
+  return (
+    <span role="status" title={status?.lastSeenAt ? `마지막 응답 ${formatDateTime(status.lastSeenAt)}` : "회사 PC 감시기 응답 기록이 없습니다."}
+      className={`inline-flex max-w-full items-center rounded-full border px-3 py-1.5 text-xs font-semibold ${tone}`}>
+      {view.label}
+    </span>
+  );
+}
+
 function submissionProblem(job: Job, now = Date.now()): string | null {
   const report = job.report;
   if (job.sourceSystem !== "보필") return "실제 주문은 보필만 가능합니다. 다른 업체의 제출은 잠겨 있습니다.";
@@ -2007,6 +2031,9 @@ function submissionProblem(job: Job, now = Date.now()): string | null {
   const finishedAt = Date.parse(report.finishedAt);
   if (!Number.isFinite(finishedAt) || now - finishedAt > 30 * 60 * 1000) return "주문하기 전 최신 금액 확인이 필요합니다. 금액 확인 다시 실행을 눌러 주세요.";
   if (!report.canSubmit || report.totalRows < 1 || report.successRows !== report.totalRows || (report.totalRows !== 1 && report.transport !== "HTTP")) return "모든 상품의 금액·배송정보 확인이 완료되지 않았습니다. 행별 사유를 확인하고 금액 확인을 다시 실행해 주세요.";
+  // 사람이 본 1단계 결제금액·배송비를 승인 증명에 묶는다. 워커도 같은 규칙으로 2단계 주문서 금액과 대조한다.
+  const amountProblem = approvalAmountProblem(job);
+  if (amountProblem) return amountProblem;
   return null;
 }
 

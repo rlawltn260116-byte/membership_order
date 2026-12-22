@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { eligible, createDispatcher, recoverAttempt } from './local-daemon.mjs';
+import { eligible, createDispatcher, recoverAttempt, heartbeatPath, heartbeatValue, startHeartbeat } from './local-daemon.mjs';
 const job = (patch = {}) => ({ status: 'QUEUED', sourceSystem: '보필', rows: [{ sourceSystem: '보필' }], ...patch });
 test('즉시실행기의 업체·부품·예약 선별과 동일', () => {
   const ctx = vm.createContext({});
@@ -64,4 +64,22 @@ test('중지 요청은 다음 작업 접수를 막는다', async () => {
   const dispatcher = createDispatcher({ database: {}, env: {}, journal: { data: { seen: {} }, save() {} }, log() {}, spawnWorker() { count++; throw Error(); } });
   dispatcher.update('a', job()); assert.equal(dispatcher.stop(), true);
   await dispatcher.drain(); assert.equal(count, 0);
+});
+
+test('하트비트는 큐 옆 상태 경로에 시각·실행 여부만 쓰고 기록 실패는 무시한다', async () => {
+  assert.equal(heartbeatPath('order-ops/jobs'), 'order-ops/worker-status/local-daemon');
+  assert.throws(() => heartbeatPath('jobs'));
+  const at = new Date('2026-12-22T01:00:00Z');
+  assert.deepEqual(heartbeatValue({ busy: true, now: at }), { lastSeenAt: '2026-12-22T01:00:00.000Z', state: 'RUNNING' });
+  const writes = []; let scheduled; let busy = false;
+  const database = { ref(path) { return { set: async value => { writes.push({ path, value }); if (writes.length === 2) throw new Error('모의 쓰기 실패'); } }; } };
+  const { beat } = startHeartbeat({ database, queuePath: 'order-ops/jobs', isBusy: () => busy, now: () => at,
+    schedule: (fn, ms) => { scheduled = ms; return { unref() {} }; } });
+  await new Promise(resolve => setImmediate(resolve));
+  busy = true; await beat(); await beat();
+  assert.equal(scheduled, 60_000);
+  assert.deepEqual(writes.map(w => w.path), Array(3).fill('order-ops/worker-status/local-daemon'));
+  assert.deepEqual(writes.map(w => w.value.state), ['IDLE', 'RUNNING', 'RUNNING']);
+  // 비밀값·작업 내용·고객정보 키가 없다.
+  for (const { value } of writes) assert.deepEqual(Object.keys(value).sort(), ['lastSeenAt', 'startedAt', 'state']);
 });

@@ -16,6 +16,14 @@ def row(vendor='eroum', line=1, quantity=1, memo=''):
         'recipient': {'name': '시험', 'phone': '01000000000', 'postcode': '04524', 'address': '시험로 1', 'detail': '', 'memo': memo}}
 
 
+AMOUNT_FIELDS = [('settlePrice', '53000'), ('totalDeliveryCharge', '3000')]
+
+
+def approved_group(rows=None, amount=None):
+    value = group('bofeel', rows) if rows is not None else group('bofeel')
+    value['approvedAmount'] = amount if amount is not None else {'settlePrice': 53000, 'deliveryCharge': 3000}
+    return value
+
 def group(vendor='eroum', rows=None):
     return {'vendor': vendor, 'addressMode': 'new' if vendor == 'eroum' else 'shippingNew', 'rows': rows or [row(vendor)],
             'filename': '모의 발주서.xlsx', 'selectedSheet': '발주',
@@ -277,7 +285,7 @@ class QueueTests(unittest.TestCase):
             session.quantity = 1
             session.created_row = session.get_cart().rows[0]
             session.retained_for_submit = True
-            value = OrderDraft([], {'submission_ready': True})
+            value = OrderDraft(list(AMOUNT_FIELDS), {'submission_ready': True})
             value.expected_fields = []
             return value
         def fake_submit(session, draft, **kwargs):
@@ -287,7 +295,7 @@ class QueueTests(unittest.TestCase):
             return {'state': 'SUBMITTED', 'orderNumber': '20261111000001'}
         env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'bofeel', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
         with patch('http_queue.prepare_bofeel_group', side_effect=ready), patch('http_queue.submit_prepared', side_effect=fake_submit), patch('sys.stdout', new=io.StringIO()) as out, patch('sys.stdin', new=io.StringIO('{"submit":true,"sourceKey":"mock-source-1"}\n')):
-            run('bofeel', [group('bofeel')], env, session_factory=lambda vendor: session, execution_mode='SUBMIT')
+            run('bofeel', [approved_group()], env, session_factory=lambda vendor: session, execution_mode='SUBMIT')
         self.assertEqual(session.login_count, 1)
         self.assertEqual(session.deleted, 0)
         events = [json.loads(line) for line in out.getvalue().splitlines()]
@@ -306,15 +314,15 @@ class QueueTests(unittest.TestCase):
             session=FakeBofeel()
             def ready(session, group, **kwargs):
                 session.quantity=1;session.created_row=session.get_cart().rows[0];session.retained_for_submit=True
-                value=OrderDraft([],{'submission_ready':True});value.expected_fields=[]
+                value=OrderDraft(list(AMOUNT_FIELDS),{'submission_ready':True});value.expected_fields=[]
                 return value
             env={'ENABLE_B2B_HTTP_CART':'true','B2B_HTTP_SUBMIT_VENDORS':'bofeel','BOFEEL_LOGIN_ID':'mock','BOFEEL_LOGIN_PASSWORD':'mock'}
             if mode!='disabled':env['ENABLE_B2B_HTTP_SUBMIT']='true'
             command={'submit':True,'sourceKey':'mock-source-1'}
             if mode=='wrong-source':command['sourceKey']='other'
             if mode=='nonboolean':command['submit']='true'
-            groups=[group('bofeel')]
-            if mode=='multiple-orders':groups.append(group('bofeel',[row('bofeel',line=2)]))
+            groups=[approved_group()]
+            if mode=='multiple-orders':groups.append(approved_group([row('bofeel',line=2)]))
             with self.subTest(mode=mode),patch('http_queue.prepare_bofeel_group',side_effect=ready), \
                     patch('http_queue.submit_prepared') as send,patch('sys.stdout',new=io.StringIO()) as out, \
                     patch('sys.stdin',new=io.StringIO(json.dumps(command)+'\n')):
@@ -323,6 +331,41 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(session.deleted,0 if mode=='disabled' else 1)
             self.assertEqual(session.quantity,0)
             self.assertEqual(len(out.getvalue().splitlines()),1)
+
+    def test_submit_holds_when_order_form_amount_differs_from_approved_stage_one_amount(self):
+        # 1단계에서 사람이 본 결제금액·배송비와 2단계 주문서 금액이 다르거나 승인 금액이 없으면 제출 명령을 받지 않는다.
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'bofeel', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
+        cases = {'settle': approved_group(amount={'settlePrice': 51000, 'deliveryCharge': 3000}),
+                 'delivery': approved_group(amount={'settlePrice': 53000, 'deliveryCharge': 0}),
+                 'missing': group('bofeel'), 'bool': approved_group(amount={'settlePrice': 53000, 'deliveryCharge': True}),
+                 'string': approved_group(amount={'settlePrice': '53000', 'deliveryCharge': 3000})}
+        for name, target in cases.items():
+            session = FakeBofeel()
+            def ready(session, group, **kwargs):
+                session.quantity = 1; session.created_row = session.get_cart().rows[0]; session.retained_for_submit = True
+                value = OrderDraft(list(AMOUNT_FIELDS), {'submission_ready': True}); value.expected_fields = []
+                return value
+            with self.subTest(name), patch('http_queue.prepare_bofeel_group', side_effect=ready),                     patch('http_queue.submit_prepared') as send, patch('sys.stdout', new=io.StringIO()) as out, patch('sys.stdin') as stdin:
+                run('bofeel', [target], env, session_factory=lambda vendor: session, execution_mode='SUBMIT')
+            send.assert_not_called(); stdin.readline.assert_not_called()
+            self.assertEqual(session.deleted, 1); self.assertEqual(session.quantity, 0)
+            event = json.loads(out.getvalue().splitlines()[0])
+            self.assertFalse(event['submissionReady'])
+            self.assertEqual(event['details'][0]['status'], 'HOLD')
+            self.assertIn('승인 금액과 주문서 금액 불일치' if name in ('settle', 'delivery') else '승인된 첫 단계 금액 정보 없음', event['details'][0]['reason'])
+            self.assertFalse(any(ch.isdigit() for ch in event['details'][0]['reason'].split(']')[-1]))
+
+    def test_prepare_reports_structured_amounts_for_approval(self):
+        session = FakeBofeel()
+        def ready(session, group, **kwargs):
+            value = OrderDraft(list(AMOUNT_FIELDS), {'submission_ready': True}); value.expected_fields = []
+            return value
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'BOFEEL_LOGIN_ID': 'mock', 'BOFEEL_LOGIN_PASSWORD': 'mock'}
+        with patch('http_queue.prepare_bofeel_group', side_effect=ready), patch('sys.stdout', new=io.StringIO()) as out:
+            run('bofeel', [group('bofeel')], env, session_factory=lambda vendor: session, execution_mode='PREPARE')
+        detail = json.loads(out.getvalue().splitlines()[0])['details'][0]
+        self.assertEqual((detail['settlePrice'], detail['deliveryCharge']), (53000, 3000))
+        self.assertIn('결제금액 53000원, 배송비 3000원.', detail['reason'])
 
     def test_bofeel_amount_validation_failure_cleans_only_created_row(self):
         session=FakeBofeel()

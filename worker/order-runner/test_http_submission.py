@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from http_cart import OrderDraft, values
+from http_cart import CartRow, OrderDraft, values
 from http_login_draft import LoginError
 from http_submission import ENDPOINTS, bofeel_end_redirect, parse_order_numbers, submit_prepared, validate_request
 from http_amounts import mark_verified
@@ -18,9 +18,13 @@ def history(*numbers):
     return '로그아웃' + ''.join(f'<a href="/mypage/order_view.php?orderNo={number}">상세</a>' for number in numbers)
 
 
-def bofeel_session():
+def bofeel_session(cart_rows=None):
+    # 이번 실행이 담은 장바구니 행. 전송 직전 재확인에서 같은 행만 있어야 한다.
+    created = [CartRow('1000000025', 'BFSH10', '', 1, 'cartSno[]', 'mock-row', 'mock-row')]
     cart = Mock()
-    return SimpleNamespace(vendor='bofeel', authenticated=True, origin='https://bofeelmall.com', get_cart=Mock(return_value=cart))
+    cart.rows = list(created) if cart_rows is None else cart_rows
+    return SimpleNamespace(vendor='bofeel', authenticated=True, origin='https://bofeelmall.com', get_cart=Mock(return_value=cart),
+                           created_rows=created)
 
 
 def submission_transport(text, *, end=None, after=None):
@@ -145,7 +149,8 @@ class SubmissionTests(unittest.TestCase):
             self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)['state'], 'UNKNOWN')
             self.assertEqual(sum(call.args[0].get_method() == 'POST' for call in sent.call_args_list), 1)
         session = bofeel_session()
-        session.get_cart.side_effect = LoginError('모의 빈 장바구니 대조 실패')
+        # 전송 직전 재확인은 통과하고, 전송 뒤 빈 장바구니 확인만 실패한다.
+        session.get_cart.side_effect = [session.get_cart.return_value, LoginError('모의 빈 장바구니 대조 실패')]
         sent = submission_transport('주문 완료 주문번호: ' + NUMBER)
         self.assertEqual(submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)['state'], 'UNKNOWN')
 
@@ -170,6 +175,24 @@ class SubmissionTests(unittest.TestCase):
                 submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)
             self.assertFalse(getattr(session, 'submission_attempted', False))
             self.assertEqual(sent.call_count, 1)
+    def test_foreign_cart_row_before_post_holds_without_sending(self):
+        # 같은 계정의 다른 사람이 장바구니에 상품을 넣거나 수량·옵션을 바꾸면 전송하지 않는다.
+        mine = CartRow('1000000025', 'BFSH10', '', 1, 'cartSno[]', 'mock-row', 'mock-row')
+        for rows in ([mine, CartRow('1000000674', 'BFMB20', '파스텔블루', 1, 'cartSno[]', 'other', 'other')],
+                     [CartRow('1000000025', 'BFSH10', '', 2, 'cartSno[]', 'mock-row', 'mock-row')],
+                     [CartRow('1000000025', 'BFSH10', '블루', 1, 'cartSno[]', 'mock-row', 'mock-row')], []):
+            session = bofeel_session(rows)
+            sent = Mock(return_value=response(history(OLD)))
+            with self.assertRaises(LoginError):
+                submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=sent)
+            self.assertEqual([call.args[0].get_method() for call in sent.call_args_list], ['GET'])
+            self.assertFalse(getattr(session, 'submission_attempted', False))
+        session = bofeel_session()
+        session.created_rows = []
+        with self.assertRaises(LoginError):
+            submit_prepared(session, draft('bofeel'), authorized=True, environ=ENV, transport=Mock(return_value=response(history(OLD))))
+        self.assertFalse(getattr(session, 'submission_attempted', False))
+
     def test_list_pairs_hold_before_submission_marker(self):
         d = draft('bofeel')
         d.fields = [list(p) for p in d.fields]

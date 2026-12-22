@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { catalog, planOrders, mapProduct, splitDestination, submissionProblem, submitOnePrepared, publicLedgerRowKey, ledgerReservation, usesHttp } from "./b2b-orders.mjs";
 import { prepareHttpJob, runQueueVendor } from "./b2b-queue.mjs";
-import { submissionContent } from "./order-approval.mjs";
+import { submissionContent, approvalAmountProblem, groupApprovedAmount } from "./order-approval.mjs";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 
@@ -13,7 +13,7 @@ test("모의 HTTP 다중 배송지 준비·전체 승인·순차 제출·중단�
   for (const failure of [null, "HOLD", "UNKNOWN"]) {
     const { value, env } = approved();
     value.rows = [1, 2, 3].map(n => row({ sourceSystem: "보필", productName: "BFSH10", lineNo: n, address: `시험로 ${n}` }));
-    const sign = () => { value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex"); };
+    const sign = () => { stageOne(value); value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex"); };
     sign();
     Object.assign(env, { ENABLE_B2B_HTTP_CART: "true", BOFEEL_LOGIN_ID: "mock", BOFEEL_LOGIN_PASSWORD: "mock" });
     let used = [], sends = [], starts = [], saved = [];
@@ -29,7 +29,7 @@ test("모의 HTTP 다중 배송지 준비·전체 승인·순차 제출·중단�
             const rows = cmd.groups.flatMap(g => g.rows);
             const ready = !(cmd.executionMode === "SUBMIT" && failure === "HOLD" && current === 2);
             child.stdout.write(JSON.stringify({ event: "prepared", cartVerified: ready, submissionReady: ready,
-              sourceKeys: rows.map(r => r.sourceKey), details: rows.map(r => ({ lineNo: r.lineNo, status: ready ? "READY" : "HOLD", reason: "모의 금액 검증" })) }) + "\n");
+              sourceKeys: rows.map(r => r.sourceKey), details: rows.map(r => ({ lineNo: r.lineNo, status: ready ? "READY" : "HOLD", reason: "모의 금액 검증", ...AMOUNT })) }) + "\n");
           } else if (cmd.submit) {
             sends.push(current);
             child.stdout.write(JSON.stringify({ event: "submitted", state: failure === "UNKNOWN" && current === 2 ? "UNKNOWN" : "SUBMITTED", orderNumber: `2026120800000${current}` }) + "\n");
@@ -77,6 +77,10 @@ const row = (changes = {}) => ({ lineNo: 1, sourceSheet: "발주", sourceSystem:
   recipientName: "시험", recipientPhone: "010-0000-0000", zipcode: "04524", address: "시험로 1", addressDetail: "1층", memo: "", status: "READY", ...changes });
 const job = (rows = [row()]) => ({ id: "시험작업", filename: "20261006_직배 발주서.xlsx", selectedSheet: "발주",
   sourceWorkbook: { filename: "20261006_직배 발주서.xlsx", sheets: [{ name: "발주", state: "visible" }] }, sourceSystem: "이로움", executionMode: "PREPARE", rows });
+// 1단계 금액 확인 보고서의 결제금액·배송비. 승인 증명과 2단계 대조에 함께 쓴다.
+const AMOUNT = { settlePrice: 53000, deliveryCharge: 3000 };
+const amountDetails = (value, amount = AMOUNT) => (value.rows ?? []).map((r, i) => ({ lineNo: r.lineNo ?? i + 1, status: "READY", reason: "모의 금액 확인", ...amount }));
+const stageOne = (value, amount = AMOUNT) => { value.report = { details: amountDetails(value, amount) }; return value; };
 
 test("보필 수량 구간은 같은 배송지 상품·색상 합산으로 정하고 원본 해시는 보존한다", () => {
   const walker = (lineNo, quantity, changes = {}) => row({ sourceSystem: "보필", productName: "성인용보행기 장수(sk-120)",
@@ -111,6 +115,7 @@ function approved() {
   const value = { ...job([row({ sourceSystem: "보필", productName: "BFSH10" })]), sourceSystem: "보필", executionMode: "SUBMIT", claimedFromStatus: "SUBMIT_QUEUED", dashboardReview: {
     reviewedFromStatus: "REVIEWED", decision: "ACCEPTED", finalSubmissionApproved: true,
     finalSubmissionApprovedAt: new Date().toISOString(), submissionRequestId: "mock-request-0001" } };
+  stageOne(value);
   value.dashboardReview.approvalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex");
   value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex");
   return { value, env };
@@ -320,29 +325,30 @@ test("두 업체 모두 공란·THK 원주문번호를 허용하고 수정본 �
   }
   const { value, env } = approved();
   value.rows[0].orderId = "";
-  const sign = v => { v.dashboardReview.contentApprovalProof = createHash("sha256").update(`${v.id}:${v.dashboardReview.submissionRequestId}:${submissionContent(v)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex"); };
+  const sign = v => { stageOne(v); v.dashboardReview.contentApprovalProof = createHash("sha256").update(`${v.id}:${v.dashboardReview.submissionRequestId}:${submissionContent(v)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex"); };
   sign(value);
   const used = new Set(); let sends = 0;
   const callbacks = { env, reserveLedger: async (_id,key) => { if(used.has(key)) return false; used.add(key); return true; }, lockRow: async () => true, record: async () => {}, transport: async () => { sends++; return { state:"SUBMITTED",orderNumber:"20261111000001" }; } };
-  assert.equal((await submitOnePrepared({ ...callbacks, job:value, prepared:{ submissionReady:true,sourceKey:planOrders(value).rows[0].sourceKey } })).state,"SUBMITTED");
+  assert.equal((await submitOnePrepared({ ...callbacks, job:value, prepared:{ submissionReady:true,sourceKey:planOrders(value).rows[0].sourceKey,details:amountDetails(value) } })).state,"SUBMITTED");
   const revised = { ...value, filename:"20261006_직배 발주서_수정본.xlsx", sourceWorkbook: { ...value.sourceWorkbook, filename:"20261006_직배 발주서_수정본.xlsx" } }; sign(revised);
-  assert.equal((await submitOnePrepared({ ...callbacks, job:revised, prepared:{ submissionReady:true,sourceKey:planOrders(revised).rows[0].sourceKey } })).state,"HOLD");
+  assert.equal((await submitOnePrepared({ ...callbacks, job:revised, prepared:{ submissionReady:true,sourceKey:planOrders(revised).rows[0].sourceKey,details:amountDetails(revised) } })).state,"HOLD");
   assert.equal(sends,1);
 });
 
 test("보필 다품목 주문은 모든 원장을 한번에 예약하고 각 행 잠금 뒤 딱 한번만 전송한다", async () => {
   const { value, env } = approved();
   value.rows=[row({ sourceSystem:"보필",productName:"BFSH10",orderId:"" }),row({ sourceSystem:"보필",productName:"BFMB20 / 블루",lineNo:2,orderId:"" })];
+  stageOne(value);
   value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex");
   const keys=planOrders(value).rows.map(r=>r.sourceKey), events=[];
-  const args={job:value,env,prepared:{submissionReady:true,sourceKeys:keys},reserveLedger:async (_id,actual)=>{assert.deepEqual(actual,keys);events.push("원장");return true;},lockRow:async n=>{events.push(`잠금${n}`);return true;},record:async n=>events.push(`기록${n}`),transport:async()=>{events.push("전송");return {state:"SUBMITTED",orderNumber:"20261111000001"};}};
+  const args={job:value,env,prepared:{submissionReady:true,sourceKeys:keys,details:amountDetails(value)},reserveLedger:async (_id,actual)=>{assert.deepEqual(actual,keys);events.push("원장");return true;},lockRow:async n=>{events.push(`잠금${n}`);return true;},record:async n=>events.push(`기록${n}`),transport:async()=>{events.push("전송");return {state:"SUBMITTED",orderNumber:"20261111000001"};}};
   assert.equal((await submitOnePrepared(args)).state,"SUBMITTED");
   assert.deepEqual(events,["원장","잠금1","잠금2","전송","기록1","기록2"]);
   events.length=0;
   assert.equal((await submitOnePrepared({...args,lockRow:async n=>n!==2})).state,"HOLD");
   assert.deepEqual(events,["원장"]);
   events.length=0;
-  assert.equal((await submitOnePrepared({...args,prepared:{submissionReady:true,sourceKeys:[keys[0]]}})).state,"HOLD");
+  assert.equal((await submitOnePrepared({...args,prepared:{submissionReady:true,sourceKeys:[keys[0]],details:amountDetails(value)}})).state,"HOLD");
   assert.deepEqual(events,[]);
 });
 
@@ -376,7 +382,7 @@ test("제출 잠금·검토 이력·증명·승인 시각·한 행 제한을 각
 
 test("신뢰 원장→행 잠금→전송→결과 기록 순서를 지킨다", async () => {
   const { value, env } = approved(); const events = [];
-  const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey },
+  const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details: amountDetails(value) },
     reserveLedger: async () => { events.push("원장"); return true; }, lockRow: async () => { events.push("잠금"); return true; },
     transport: async () => { events.push("전송"); return { state: "SUBMITTED", orderNumber: "20261111000001" }; }, record: async () => { events.push("기록"); } });
   assert.equal(result.state, "SUBMITTED"); assert.deepEqual(events, ["원장", "잠금", "전송", "기록"]);
@@ -385,7 +391,7 @@ test("신뢰 원장→행 잠금→전송→결과 기록 순서를 지킨다", 
 test("일회성 원장과 행 잠금은 새 작업·승인으로 중복 제출하는 것을 막는다", async () => {
   const used = new Set(); let sent = 0;
   const { value, env } = approved();
-  const args = { job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey },
+  const args = { job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details: amountDetails(value) },
     reserveLedger: async (requestId, sourceKey) => { if (used.has(sourceKey)) return false; used.add(sourceKey); return true; },
     lockRow: async () => true, transport: async () => { sent++; return { state: "SUBMITTED", orderNumber: "20261111000001" }; }, record: async () => {} };
   assert.equal((await submitOnePrepared(args)).state, "SUBMITTED");
@@ -411,7 +417,7 @@ test("승인 뒤 상품·수량·배송지·메모를 바꾸면 원장 예약 �
 test("응답 유실과 결과 기록 실패는 UNKNOWN이며 재전송하지 않는다", async () => {
   for (const mode of ["timeout", "ambiguous", "record-failed"]) {
     const { value, env } = approved(); let sent = 0; const states = [];
-    const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey },
+    const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details: amountDetails(value) },
       reserveLedger: async () => true, lockRow: async () => true,
       transport: async () => { sent++; if (mode === "timeout") throw new Error("모의 유실"); return mode === "ambiguous" ? { state: "UNKNOWN" } : { state: "SUBMITTED", orderNumber: "20261111000001" }; },
       record: async (_, value) => { states.push(value.state); if (mode === "record-failed" && value.state === "SUBMITTED") throw new Error("기록 유실"); } });
@@ -445,7 +451,7 @@ test("스위치·승인·원장 중복·행 잠금·복수 주문은 각각 전�
     if (mode === "승인") value.dashboardReview.finalSubmissionApproved = false;
     if (mode === "복수주문") value.rows.push(row({ lineNo: 2, orderId: "SO1234567891" }));
     const result = await submitOnePrepared({ job: value, env,
-      prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey },
+      prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details: amountDetails(value) },
       reserveLedger: async () => { events.push("원장"); return mode !== "원장"; },
       lockRow: async () => { events.push("행잠금"); return mode !== "행잠금"; },
       transport: async () => { events.push("전송"); throw Error("전송 금지"); },
@@ -637,4 +643,64 @@ test("사용자가 2026-12-21 보필 발주로 정한 SLT-10은 보필몰 상품
     { status: "READY", model: "SLT-10", productId: "1000000574", optionName: "블랙", optionId: "6980" });
   assert.equal(mapProduct("bofeel", { productName: "SLT10", option: "오렌지", quantity: 1 }).optionId, "6981");
   assert.equal(mapProduct("bofeel", { productName: "SLT-10", option: "초록", quantity: 1 }).status, "HOLD");
+});
+
+test("승인한 1단계 결제금액·배송비와 2단계 주문서 금액이 다르거나 없으면 원장·전송 전에 멈춘다", async () => {
+  for (const current of [{ settlePrice: 54000, deliveryCharge: 3000 }, { settlePrice: 53000, deliveryCharge: 0 }, {}, null]) {
+    const { value, env } = approved(); const events = [];
+    const details = current === null ? undefined : amountDetails(value).map(detail => ({ lineNo: detail.lineNo, status: "READY", reason: "모의", ...current }));
+    const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details },
+      reserveLedger: async () => { events.push("원장"); return true; }, lockRow: async () => { events.push("잠금"); return true; },
+      transport: async () => { events.push("전송"); return { state: "SUBMITTED", orderNumber: "20261111000001" }; }, record: async () => { events.push("기록"); } });
+    assert.equal(result.state, "HOLD"); assert.match(result.reason, /1단계 금액/); assert.deepEqual(events, []);
+  }
+  // 1단계 보고서에 금액이 없으면(이전 형식 보고서) 증명이 맞아도 제출하지 않는다.
+  const { value, env } = approved();
+  value.report = { details: [{ lineNo: 1, status: "READY", reason: "모의" }] };
+  value.dashboardReview.contentApprovalProof = createHash("sha256").update(`${value.id}:${value.dashboardReview.submissionRequestId}:${submissionContent(value)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex");
+  let calls = 0;
+  const result = await submitOnePrepared({ job: value, env, prepared: { submissionReady: true, sourceKey: planOrders(value).rows[0].sourceKey, details: amountDetails(value) },
+    reserveLedger: async () => { calls++; return true; }, lockRow: async () => true, transport: async () => { calls++; }, record: async () => {} });
+  assert.equal(result.state, "HOLD"); assert.equal(calls, 0);
+});
+
+test("승인 뒤 1단계 보고서의 결제금액·배송비를 바꾸면 내용 승인 증명이 맞지 않는다", () => {
+  const { value, env } = approved();
+  assert.equal(submissionProblem(value, env), null);
+  for (const amount of [{ settlePrice: 1, deliveryCharge: 3000 }, { settlePrice: 53000, deliveryCharge: 0 }]) {
+    const changed = structuredClone(value); stageOne(changed, amount);
+    assert.match(submissionProblem(changed, env), /승인 내용과 다릅니다/);
+  }
+  const removed = structuredClone(value); removed.report = { details: [] };
+  assert.match(submissionProblem(removed, env), /승인 내용과 다릅니다/);
+});
+
+test("제출 실행은 묶음별 승인 금액을 Python에 넘기고 금액이 없으면 로그인 전에 보류한다", async () => {
+  const { value, env } = approved();
+  Object.assign(env, { ENABLE_B2B_HTTP_CART: "true", BOFEEL_LOGIN_ID: "mock", BOFEEL_LOGIN_PASSWORD: "mock" });
+  const seen = [];
+  const runVendor = async (vendor, groups) => { seen.push(groups.map(group => group.approvedAmount)); return { details: [], submissionReady: false, reason: "모의 중단" }; };
+  await prepareHttpJob(value, { env, runVendor, readSubmissions: async () => null });
+  assert.deepEqual(seen, [[AMOUNT]]);
+  const missing = structuredClone(value); missing.report = { details: [{ lineNo: 1, status: "READY", reason: "모의" }] };
+  missing.dashboardReview.contentApprovalProof = createHash("sha256").update(`${missing.id}:${missing.dashboardReview.submissionRequestId}:${submissionContent(missing)}:${env.FINAL_SUBMISSION_APPROVAL_KEY}`).digest("hex");
+  seen.length = 0;
+  const result = await prepareHttpJob(missing, { env, runVendor, readSubmissions: async () => null });
+  assert.deepEqual(seen, []); assert.equal(result.canSubmit, false);
+  assert.equal(result.details[0].status, "HOLD"); assert.match(result.details[0].reason, /1단계 금액/);
+});
+
+test("운영 페이지와 워커는 같은 규칙으로 행별 승인 금액 존재와 묶음 내 일치를 확인한다", () => {
+  const value = job([row({ sourceSystem: "보필", productName: "BFSH10" }), row({ sourceSystem: "보필", productName: "BFSH10", lineNo: 2, address: "시험로 2" })]);
+  assert.match(approvalAmountProblem(value), /1단계 금액/);
+  value.report = { details: [{ lineNo: 1, orderGroup: 1, vendor: "bofeel", ...AMOUNT }, { lineNo: 2, orderGroup: 2, vendor: "bofeel", settlePrice: 30000, deliveryCharge: 0 }] };
+  assert.equal(approvalAmountProblem(value), null);
+  value.report.details[1].orderGroup = 1;
+  assert.match(approvalAmountProblem(value), /1단계 금액/);
+  assert.equal(groupApprovedAmount(value, [1, 2]), null);
+  assert.deepEqual(groupApprovedAmount(value, [1]), AMOUNT);
+  for (const bad of [-1, 1.5, "53000", true, null]) {
+    value.report.details[0].settlePrice = bad;
+    assert.equal(groupApprovedAmount(value, [1]), null);
+  }
 });

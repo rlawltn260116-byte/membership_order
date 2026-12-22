@@ -4,7 +4,7 @@ export { splitDestination } from "./b2b-destination.mjs";
 // 상품 연결·배송지별 준비 계획. 외부 요청과 고객정보 저장을 하지 않는다.
 import { readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { submissionContent } from "./order-approval.mjs";
+import { submissionContent, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
 import { resolveBofeelPostcode } from "./bofeel-postcode.mjs";
 
@@ -284,6 +284,15 @@ export async function submitOnePrepared({ job, prepared, groupIndex = 0, env = p
   if (![reserveLedger, lockRow, record, transport].every((callback) => typeof callback === "function")) return { state: "HOLD", reason: "원장·잠금·결과 저장·전송 연결이 필요합니다." };
   const preparedKeys = prepared.sourceKeys ?? [prepared.sourceKey];
   if (JSON.stringify(preparedKeys) !== JSON.stringify(keys)) return { state: "HOLD", reason: "준비한 원본 행이 다릅니다." };
+  // 사람이 승인한 1단계 결제금액·배송비와 방금 다시 계산한 2단계 주문서 금액이 같아야 원장·잠금으로 넘어간다.
+  const approvedTotal = groupApprovedAmount(job, rows.map(row => row.lineNo));
+  if (!approvedTotal) return { state: "HOLD", reason: APPROVED_AMOUNT_MISSING };
+  const preparedDetails = Array.isArray(prepared.details) ? prepared.details : [];
+  if (!rows.every(row => {
+    const matches = preparedDetails.filter(detail => detail?.lineNo === row.lineNo);
+    const current = matches.length === 1 ? approvedAmount(matches[0]) : null;
+    return current && current.settlePrice === approvedTotal.settlePrice && current.deliveryCharge === approvedTotal.deliveryCharge;
+  })) return { state: "HOLD", reason: "주문서 결제금액·배송비가 승인한 1단계 금액과 다르거나 확인되지 않아 제출하지 않았습니다. 금액 확인을 다시 실행해 주세요." };
   const requestId = job.dashboardReview.submissionRequestId + (plan.groups.length > 1 ? `-group-${groupIndex + 1}` : "");
   if (!await reserveLedger(requestId, keys.length === 1 ? keys[0] : keys)) return { state: "HOLD", reason: "일회성 원장을 예약하지 못했거나 이미 사용한 행입니다." };
   for (const row of rows) if (!await lockRow(row.lineNo)) return { state: "HOLD", reason: "행 제출 잠금이 있거나 결과 확인이 필요합니다." };

@@ -152,6 +152,19 @@ def validate_request(vendor, url, method, fields, expected_fields, *, totals_ver
         raise LoginError('신규 배송지 필수값 누락')
 
 
+def require_retained_cart(session, draft):
+    """같은 계정을 다른 사람이 함께 쓸 수 있다. 전송 직전 장바구니를 다시 읽어 이번 실행이 담고
+    금액을 확인한 행(행 번호·상품·모델·옵션·수량)과 정확히 같을 때만 통과한다. 낯선 행이 있으면 보내지 않는다."""
+    expected = getattr(session, 'created_rows', None) or []
+    if not expected:
+        raise LoginError('전송 직전 장바구니 기준 행 없음')
+    key = lambda row: (row.cart_id, row.product_id, row.name, row.option, row.quantity)
+    current = session.get_cart()
+    if (sorted(map(key, current.rows)) != sorted(map(key, expected)) or
+            sorted(values(draft.fields, 'cartSno[]')) != sorted(row.cart_id for row in expected)):
+        raise LoginError('전송 직전 장바구니 상품·옵션·수량 변경')
+
+
 def submit_prepared(session, draft, *, authorized=False, environ=None, transport=None):
     """부모의 증명·원장·행 잠금 확인 뒤 호출한다. 불명확하면 UNKNOWN, 재전송 없음."""
     env = os.environ if environ is None else environ
@@ -168,6 +181,8 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
     before = parse_order_numbers('bofeel', read_bofeel_result(session, '/mypage/order_list.php', transport))
     if not before:
         raise LoginError('주문내역 첫 페이지 식별자 미확인')
+    if session.vendor == 'bofeel':
+        require_retained_cart(session, draft)
     validate_amount_snapshot(draft)
     # 전송 전에 예약한다. 전송 후 어떤 예외도 재시도하지 않는다.
     session.submission_attempted = True

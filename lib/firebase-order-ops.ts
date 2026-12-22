@@ -99,6 +99,11 @@ export async function excludeHeldCenter(id: string) {
   await transact(root => excludeHeldCenterEntry(root, id, now));
 }
 
+// 회사 PC 감시기가 주기적으로 남기는 마지막 응답(하트비트). 값이 없으면 null.
+export async function getWorkerStatus() {
+  return await request<{ lastSeenAt?: string; state?: string } | null>("worker-status/local-daemon");
+}
+
 // 발주없음 표시 목록. 키는 날짜와 회차를 인코딩한 값이고 값에 날짜·회차 키가 들어 있다.
 export async function listVendorNoOrders() {
   const data = await request<Record<string, { date: string; scheduleKey: string; channel: string; vendor: string; method: string; markedAt: string; markedByName: string }> | null>("vendorNoOrders");
