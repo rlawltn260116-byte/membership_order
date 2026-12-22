@@ -15,4 +15,5 @@ export function updateJobWithCenters(root: CenterRoot, id: string, patch: Record
 export function removeCenterRow(root: CenterRoot, id: string, centerId: string, now: string): CenterRoot;
 export function excludeHeldCenterEntry(root: CenterRoot, id: string, now: string): CenterRoot;
 export function deleteJobWithCenters(root: CenterRoot, id: string): CenterRoot;
+export function deleteJobsWithCenters(root: CenterRoot, ids: string[], now: string): CenterRoot;
 export function centerQueueGroups(root: CenterRoot, now?: Date): Array<{ key: string; supplier: string; scheduleKey: string | null; deadline: ReturnType<typeof centerDeadline>; entries: CenterEntry[]; alert: boolean }>;

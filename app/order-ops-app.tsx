@@ -12,6 +12,7 @@ import { orderChannelGroups, normalizeChannelName, nextPreparation, scheduleLabe
 import { vendorBoard, boardSummary, vendorAction, entryForJob, jobOrderDone, uploadTargetProblem, orderDraft, orderSheetRows, printableOrderHtml, manualDonePatch, manualDoneUndoPatch, manualNoOrderPatch, manualNoOrderUndoPatch, ORDER_SHEET_HEADERS, BOARD_STATUS, BOARD_STATUS_LABEL, kstParts, type BoardEntry, type BoardItem, type VendorNoOrderRecord, type VendorOrderDone } from "../worker/order-runner/vendor-board.mjs";
 import { JOB_STAGES, CHANNEL_FILTERS, jobStage, jobChannelGroup, jobDeadline, preparingMinutes, isSlowPreparing, formatElapsed, groupJobsByStage } from "../worker/order-runner/job-stage.mjs";
 import { rowSections, rowCounts, type RowView } from "../worker/order-runner/row-groups.mjs";
+import { jobDeleteBlock, selectAllState, toggleSelectAll, deletableSelection } from "../worker/order-runner/job-selection.mjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -72,7 +73,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob } from "@/lib/firebase-order-ops";
+import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs } from "@/lib/firebase-order-ops";
 import InventoryRegistrationPage from "./inventory-registration-page";
 import CenterOrderQueue from "./center-order-queue";
 import ImsMailPage from "./ims-mail-page";
@@ -1249,6 +1250,8 @@ export default function OrderOpsApp() {
   const [vendorDialogKey, setVendorDialogKey] = useState<string | null>(null);
   const [vendorNotice, setVendorNotice] = useState("");
   const [vendorNoOrders, setVendorNoOrders] = useState<VendorNoOrderRecord[]>([]);
+  const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(() => new Set());
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   useEffect(() => {
     if (viewMode === "orders") (showOrderDetail ? orderDetailRef : orderListRef).current?.focus({ preventScroll: true });
   }, [viewMode, showOrderDetail]);
@@ -1260,6 +1263,18 @@ export default function OrderOpsApp() {
     const matchesStatus = jobFilter === "all" || (jobFilter === "completed" ? job.status === "COMPLETED" : ["READY", "AWAITING_REVIEW", "REVIEWED", "QUEUED", "SUBMIT_QUEUED", "RUNNING"].includes(job.status));
     return matchesChannel && matchesSearch && matchesStatus;
   });
+
+  const selectAll = selectAllState(visibleJobs, selectedJobIds);
+  const selectedJobs = deletableSelection(jobs, selectedJobIds);
+
+  function toggleJobSelection(id: string) {
+    setSelectedJobIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   const rows = activeJob?.rows ?? previewRows;
   const orderSummary = useMemo(
@@ -1522,6 +1537,27 @@ export default function OrderOpsApp() {
     finally { setLoading(false); }
   }
 
+  async function deleteSelectedJobs() {
+    const ids = selectedJobs.map((job) => job.id);
+    if (!ids.length) return;
+    setLoading(true);
+    try {
+      await deleteOrderJobs(ids);
+      if (activeJob && ids.includes(activeJob.id)) {
+        ++uploadGeneration.current;
+        hasUpload.current = false;
+        setActiveJob(null); setFilename(""); setPreviewRows([]); setShowOrderDetail(false);
+      }
+      setSelectedJobIds(new Set());
+      setMessage(`주문 작업 ${ids.length}개를 삭제했습니다. 센터 예약 상품은 대기열로 돌렸습니다.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "작업 삭제 실패");
+    } finally {
+      await loadJobs(true);
+      setLoading(false);
+    }
+  }
+
   async function queueFinalSubmission(approvalCode: string) {
     if (isPartsOrder(activeJob)) { setMessage(`${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`); return; }
     if (workbookProblem(activeJob)) return;
@@ -1769,13 +1805,32 @@ export default function OrderOpsApp() {
               <p className="mt-1 text-xs text-amber-900">보류 · 자동 준비·제출 제외 · {partsJobs.length}개 작업</p>
               {partsJobs.map(job => <button key={job.id} className="mt-3 block w-full rounded-lg border border-amber-200 bg-white p-3 text-left text-sm" onClick={() => void openJob(job.id)}>{job.filename}<span className="mt-1 block text-xs text-slate-600">{job.totalRows}행 · 보류</span></button>)}
             </section> : null}
+            {selectedJobs.length ? (
+              <div role="region" aria-label="선택한 주문 작업" className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-3 py-2 text-sm">
+                <span className="font-medium text-slate-800">{selectedJobs.length}개 선택됨 · <button type="button" onClick={() => setDeleteDialogOpen(true)} disabled={loading} className="font-semibold text-red-700 underline disabled:opacity-50">선택 삭제</button></span>
+                <button type="button" onClick={() => setSelectedJobIds(new Set())} className="text-xs text-slate-600 underline">선택 해제</button>
+              </div>
+            ) : null}
+            <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>선택한 주문 작업 {selectedJobs.length}개를 삭제할까요?</AlertDialogTitle>
+                  <AlertDialogDescription>작업 기록을 지우고 센터 예약 상품은 대기열로 돌립니다. 감사 기록과 주문 원장은 그대로 남습니다. 제출 기록이 있는 작업은 지워지지 않습니다.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <ul className="max-h-40 space-y-1 overflow-auto rounded-md bg-slate-50 p-3 text-sm">{selectedJobs.map((job) => <li key={job.id} className="break-all">{job.filename}</li>)}</ul>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>취소</AlertDialogCancel>
+                  <AlertDialogAction disabled={loading || selectedJobs.length === 0} onClick={() => void deleteSelectedJobs()}>삭제</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
             <div className="order-job-list max-h-[60vh] overflow-auto">
               {visibleJobs.length === 0 ? (
                 <div className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-600">
                   조건에 맞는 주문 작업이 없습니다.
                 </div>
               ) : (
-                <Table><TableHeader><TableRow><TableHead>주문 작업</TableHead><TableHead>채널</TableHead><TableHead>건수</TableHead><TableHead>상태</TableHead></TableRow></TableHeader><TableBody>{visibleJobs.map((job) => <TableRow key={job.id} data-state={activeJob?.id === job.id ? "selected" : undefined} className={activeJob?.id === job.id ? "bg-blue-50/80" : "hover:bg-slate-50"}><TableCell className="max-w-[280px] whitespace-normal"><button onClick={() => void openJob(job.id)} className="w-full text-left"><span className="line-clamp-2 text-sm font-medium leading-6">{job.filename}</span><span className="mt-1 block text-sm font-medium tabular-nums text-slate-600">{formatDateTime(job.updatedAt)}</span></button></TableCell><TableCell><span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">{job.sourceSystem || "미지정"}</span></TableCell><TableCell>{job.totalRows}</TableCell><TableCell><button aria-label={`${job.filename} 상세 열기`} onClick={() => void openJob(job.id)}><Badge className={statusClass(job.status)}>{statusLabel(job.status)}</Badge></button></TableCell></TableRow>)}</TableBody></Table>
+                <Table><TableHeader><TableRow><TableHead className="w-10"><input type="checkbox" aria-label="보이는 주문 작업 전체 선택" className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={selectAll.selectable === 0} checked={selectAll.checked} ref={(element) => { if (element) element.indeterminate = selectAll.indeterminate; }} onChange={() => setSelectedJobIds((prev) => toggleSelectAll(visibleJobs, prev))} /></TableHead><TableHead>주문 작업</TableHead><TableHead>채널</TableHead><TableHead>건수</TableHead><TableHead>상태</TableHead></TableRow></TableHeader><TableBody>{visibleJobs.map((job) => <TableRow key={job.id} data-state={activeJob?.id === job.id ? "selected" : undefined} className={activeJob?.id === job.id ? "bg-blue-50/80" : "hover:bg-slate-50"}><TableCell className="w-10"><span title={jobDeleteBlock(job) ?? undefined}><input type="checkbox" aria-label={`${job.filename} 선택`} className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={Boolean(jobDeleteBlock(job))} checked={selectedJobIds.has(job.id)} onChange={() => toggleJobSelection(job.id)} /></span></TableCell><TableCell className="max-w-[280px] whitespace-normal"><button onClick={() => void openJob(job.id)} className="w-full text-left"><span className="line-clamp-2 text-sm font-medium leading-6">{job.filename}</span><span className="mt-1 block text-sm font-medium tabular-nums text-slate-600">{formatDateTime(job.updatedAt)}</span></button></TableCell><TableCell><span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">{job.sourceSystem || "미지정"}</span></TableCell><TableCell>{job.totalRows}</TableCell><TableCell><button aria-label={`${job.filename} 상세 열기`} onClick={() => void openJob(job.id)}><Badge className={statusClass(job.status)}>{statusLabel(job.status)}</Badge></button></TableCell></TableRow>)}</TableBody></Table>
               )}
             </div>
             </aside>

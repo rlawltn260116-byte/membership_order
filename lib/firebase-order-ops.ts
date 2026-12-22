@@ -1,4 +1,4 @@
-import { createJobWithCenters, updateJobWithCenters, uploadCenterEntries, createCenterOnlyJob, removeCenterRow, excludeHeldCenterEntry, deleteJobWithCenters, type CenterEntry, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
+import { createJobWithCenters, updateJobWithCenters, uploadCenterEntries, createCenterOnlyJob, removeCenterRow, excludeHeldCenterEntry, deleteJobWithCenters, deleteJobsWithCenters, type CenterEntry, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
 
 import { databaseRequest } from './firebase-auth';
 const ROOT = "order-ops";
@@ -87,6 +87,12 @@ export async function excludeCenterRow(id: string, centerId: string) {
 }
 export async function deleteOrderJob(id: string) {
   await transact(root => deleteJobWithCenters(root, id));
+}
+// 선택한 작업을 한 트랜잭션으로 지운다. 제출 기록이 있으면 서버 쪽에서도 전체를 거부한다.
+export async function deleteOrderJobs(ids: string[]) {
+  if (!ids.length) return;
+  const now = new Date().toISOString();
+  await transact(root => deleteJobsWithCenters(root, ids, now));
 }
 export async function excludeHeldCenter(id: string) {
   const now = new Date().toISOString();

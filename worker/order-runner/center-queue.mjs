@@ -6,6 +6,7 @@ import { analyzeDestination, centerOrderContext } from './b2b-destination.mjs';
 import { workbookProblem, worksheetMatrix } from './workbook-policy.mjs';
 import { entryForJob, manualDonePatch, manualDoneUndoPatch, vendorAction } from './vendor-board.mjs';
 import { hasItemRounds, itemRound } from './item-rounds.mjs';
+import { deleteTargets, jobDeleteBlock } from './job-selection.mjs';
 
 const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 export const koreaDay = (now = new Date()) => new Date(new Date(now).getTime() + 9 * 3600000).toISOString().slice(0, 10);
@@ -316,6 +317,30 @@ export function deleteJobWithCenters(root, id) {
   const round = jobRound(job, channel);
   if (channel && isManufacturer(job) && (!hasItemRounds(channel) || round)) firstJobs(root)[dayKey(koreaDay(job.createdAt), historyChannel(channel, round))] ||= id;
   delete jobs(root)[id];
+  return root;
+}
+// 여러 작업을 한 트랜잭션으로 지운다. 제출 기록이 있는 작업이 하나라도 있으면 전체를 거부한다.
+// 센터 예약은 대기열로 돌리고, 같은 작업을 가리키는 firstJobs 항목은 지운다. 감사 기록은 order-ops/auditLogs에 한 줄 남긴다.
+export function deleteJobsWithCenters(root, ids, now) {
+  const targets = deleteTargets(root, ids);
+  const found = ids.map(id => [id, jobs(root)[id]]).filter(([, job]) => job);
+  // 하나라도 막히면 아무것도 바꾸지 않는다.
+  for (const [id, job] of found) {
+    const block = jobDeleteBlock(job);
+    if (block) throw new Error(`${job.filename || id}: ${block}`);
+  }
+  const deleted = [];
+  for (const [id, job] of found) {
+    release(root, job, (job.rows || []).filter(row => row.centerQueueId).map(row => row.centerQueueId));
+    delete jobs(root)[id];
+    deleted.push(job.filename || id);
+  }
+  for (const path of targets.firstJobPaths) delete firstJobs(root)[path.slice('center-queue/firstJobs/'.length)];
+  if (deleted.length) {
+    const auditId = `${Date.parse(now) || Date.now()}-jobs-deleted`;
+    root.auditLogs ??= {};
+    root.auditLogs[auditId] = { id: auditId, jobId: '', action: 'ORDER_JOBS_DELETED', actorName: '주문 운영자', actorEmail: '', detail: `주문 작업 ${deleted.length}개 삭제 (${deleted.slice(0, 5).join(', ')}${deleted.length > 5 ? ' 외' : ''}). 제출 기록 없음`, createdAt: now };
+  }
   return root;
 }
 export function centerQueueGroups(root, now = new Date()) {
