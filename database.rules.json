@@ -9,9 +9,6 @@
       ".read": "auth != null && root.child('order-ops-admins').child(auth.uid).val() === true",
       ".write": "auth != null && root.child('order-ops-admins').child(auth.uid).val() === true",
       "jobs": { ".indexOn": ["status"] }
-    },
-    "sj_targets": { ".read": true, ".write": true },
-    "sj_entries": { ".read": true, ".write": true },
-    "sj_users": { ".read": true, ".write": true }
+    }
   }
 }
