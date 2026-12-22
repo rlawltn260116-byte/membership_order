@@ -21,6 +21,7 @@ import * as jobStageModule from '../worker/order-runner/job-stage.mjs';
 import * as jobSelectionModule from '../worker/order-runner/job-selection.mjs';
 import * as reviewDisplayModule from '../worker/order-runner/review-display.mjs';
 import * as centerQueueModule from '../worker/order-runner/center-queue.mjs';
+import * as recipientRetentionModule from '../worker/order-runner/recipient-retention.mjs';
 import supplierData from '../worker/order-runner/data/supplier-map.json' with { type: 'json' };
 import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH } from '../worker/order-runner/b2b-destination.mjs';
 import { submissionContent, approvalAmountProblem } from '../worker/order-runner/order-approval.mjs';
@@ -39,7 +40,7 @@ async function screen({ centerQueue, rejectPatch } = {}) {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...recipientRetentionModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,

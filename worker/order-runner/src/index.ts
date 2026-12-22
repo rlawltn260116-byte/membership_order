@@ -156,6 +156,8 @@ async function claimJob(jobId: string, canClaim: (job: OrderJob) => boolean = ()
     const root = value as CenterRoot & { jobs?: Record<string, OrderJob> };
     const current = root.jobs?.[jobId];
     if (!current || !["QUEUED", "SUBMIT_QUEUED"].includes(current.status ?? "")) return;
+    // 수령인 정보를 지운 작업(90일 경과)은 어떤 경우에도 다시 실행하지 않는다.
+    if ((current as OrderJob & { recipientPurge?: unknown }).recipientPurge) return;
     if (!canClaim(current)) return;
     if (centerReservationProblem(root, { ...current, id: jobId })) return;
     if (current.scheduledPreparation && process.env.ENABLE_ORDER_PREPARATION_SCHEDULING !== "true") return;

@@ -7,6 +7,7 @@ import WorkbookSheetPicker from './workbook-sheet-picker';
 import { inspectWorkbook, selectWorksheet, orderFileDate, type SourceWorkbook } from '../worker/order-runner/workbook-policy.mjs';
 import { parseCenterSheet, prepareCenterEntries, centerQueueGroups, koreaDay, type CenterRow, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
 import { listCenterQueue, saveCenterUpload, makeCenterOnlyJob, excludeHeldCenter } from '@/lib/firebase-order-ops';
+import { RECIPIENT_PURGED_LABEL } from '../worker/order-runner/recipient-retention.mjs';
 
 type UploadFile = { id: string; filename: string; workbook: Workbook; source: SourceWorkbook; selectedSheet: string; sourceDate: string; rows: CenterRow[]; error: string };
 const stateLabel: Record<string, string> = { WAITING: '대기', RESERVED: '예약됨', COMPLETED: '발주 완료', UNASSIGNED: '보류 · 발주처 미정', EXCLUDED: '제외됨' };
@@ -129,7 +130,7 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
       <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm">
         <thead className="bg-slate-50"><tr>{['품명', '센터', '수량', '수취인(센터명)', '원본 파일', '상태'].map(label => <th key={label} className="p-3">{label}</th>)}</tr></thead>
         <tbody>{group.entries.map(entry => <tr key={entry.id} className="border-t">
-          <td className="p-3">{entry.row.productName}</td><td className="p-3">{entry.row.centerName || '미확정'}</td><td className="p-3">{entry.row.quantity}</td><td className="p-3">{entry.row.recipientName || '미확정'}</td>
+          <td className="p-3">{entry.row.productName}</td><td className="p-3">{'recipientPurgedAt' in entry ? RECIPIENT_PURGED_LABEL : entry.row.centerName || '미확정'}</td><td className="p-3">{entry.row.quantity}</td><td className="p-3">{'recipientPurgedAt' in entry ? RECIPIENT_PURGED_LABEL : entry.row.recipientName || '미확정'}</td>
           <td className="max-w-64 break-all p-3">{entry.row.sourceFile}<span className="block text-xs text-slate-500">{entry.row.sourceDate} · {entry.row.sourceSheet} · {entry.row.sourceLineNo}행</span></td>
           <td className="p-3">{stateLabel[entry.state] || entry.state}{entry.state === 'WAITING' && entry.row.status !== 'READY' ? ' · 검증 보류' : ''}{entry.state === 'WAITING' && group.deadline.label.startsWith('회차 확인 필요') ? ' · 회차 확인 필요(표에 없음)' : ''}
             {entry.jobId ? <button className="mt-1 block break-all text-xs text-emerald-800 underline" onClick={() => onOpenJob(entry.jobId!)}>{entry.jobId}</button> : null}

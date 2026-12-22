@@ -7,6 +7,7 @@ import { workbookProblem, worksheetMatrix } from './workbook-policy.mjs';
 import { entryForJob, manualDonePatch, manualDoneUndoPatch, vendorAction } from './vendor-board.mjs';
 import { hasItemRounds, itemRound } from './item-rounds.mjs';
 import { deleteTargets, jobDeleteBlock } from './job-selection.mjs';
+import { isRecipientPurged, RECIPIENT_PURGED_BLOCK } from './recipient-retention.mjs';
 
 const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 export const koreaDay = (now = new Date()) => new Date(new Date(now).getTime() + 9 * 3600000).toISOString().slice(0, 10);
@@ -235,6 +236,8 @@ export function centerReservationProblem(root, job, expectedState = 'RESERVED') 
 export function updateJobWithCenters(root, id, patch, now, worker = false) {
   const current = jobs(root)[id];
   if (!current) throw new Error('작업이 없습니다.');
+  // 수령인 정보를 지운 작업은 운영 페이지·워커 모두 다시 주문·승인·되돌리기를 할 수 없다.
+  if (isRecipientPurged(current)) throw new Error(RECIPIENT_PURGED_BLOCK);
   if (!worker && (current.status === 'RUNNING' || current.status === 'SUBMIT_QUEUED')) throw new Error('실행 중인 작업은 변경할 수 없습니다.');
   const job = { ...current, rows: [...(current.rows || [])] };
   for (const [path, value] of Object.entries(patch)) {
@@ -295,6 +298,7 @@ export function updateJobWithCenters(root, id, patch, now, worker = false) {
 }
 export function removeCenterRow(root, id, centerId, now) {
   const job = jobs(root)[id];
+  if (isRecipientPurged(job)) throw new Error(RECIPIENT_PURGED_BLOCK);
   if (!job || !['READY', 'HOLD', 'FAILED', 'AWAITING_REVIEW', 'REVIEWED'].includes(job.status) || uncertain(job)) throw new Error('실행 중이거나 제출 이력이 있는 작업에서 센터 상품을 뺄 수 없습니다.');
   if (!(job.rows || []).some(row => row.centerQueueId === centerId)) throw new Error('해당 센터 상품이 작업에 없습니다.');
   release(root, job, [centerId]); invalidate(job, now); job.updatedAt = now;
@@ -310,6 +314,7 @@ export function excludeHeldCenterEntry(root, id, now) {
 export function deleteJobWithCenters(root, id) {
   const job = jobs(root)[id];
   if (!job) return root;
+  if (isRecipientPurged(job)) throw new Error(RECIPIENT_PURGED_BLOCK);
   if (['RUNNING', 'SUBMIT_QUEUED', 'COMPLETED'].includes(job.status) || uncertain(job)) throw new Error('실행·완료·제출 확인이 필요한 작업은 삭제할 수 없습니다.');
   release(root, job, (job.rows || []).filter(row => row.centerQueueId).map(row => row.centerQueueId));
   // 삭제해도 그날 첫 제조사 작업 이력을 유지한다.

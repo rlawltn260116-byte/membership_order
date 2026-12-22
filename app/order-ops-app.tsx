@@ -13,6 +13,7 @@ import { vendorBoard, boardSummary, vendorAction, entryForJob, jobOrderDone, upl
 import { JOB_STAGES, CHANNEL_FILTERS, jobStage, jobChannelGroup, jobDeadline, preparingMinutes, isSlowPreparing, formatElapsed, groupJobsByStage } from "../worker/order-runner/job-stage.mjs";
 import { rowSections, rowCounts, type RowView } from "../worker/order-runner/row-groups.mjs";
 import { jobDeleteBlock, selectAllState, toggleSelectAll, deletableSelection } from "../worker/order-runner/job-selection.mjs";
+import { isRecipientPurged, recipientDisplayRows, retentionSummary, RECIPIENT_PURGED_LABEL, RECIPIENT_PURGED_BLOCK, RETENTION_KEEP_LABELS, type RecipientPurge, type RetentionKeepReason } from "../worker/order-runner/recipient-retention.mjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -73,7 +74,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs, getWorkerStatus } from "@/lib/firebase-order-ops";
+import { createOrderJob, getOrderJob, listOrderJobs, listVendorNoOrders, updateOrderJob, updateOrderOpsPaths, excludeCenterRow, deleteOrderJob, deleteOrderJobs, getWorkerStatus, getRetentionStatus, listCenterQueue, type RetentionStatus } from "@/lib/firebase-order-ops";
 import { currentActor } from "@/lib/firebase-auth";
 import { getLoginStop, resumeLoginStop, type LoginStop } from "@/lib/firebase-order-ops";
 import InventoryRegistrationPage from "./inventory-registration-page";
@@ -114,6 +115,7 @@ type OrderRow = {
 };
 
 type Job = {
+  recipientPurge?: RecipientPurge;
   orderKind?: string;
   scheduleKey?: string | null;
   vendorOrderDone?: VendorOrderDone | null;
@@ -1004,6 +1006,7 @@ const AUTO_PREPARE_CHANNELS = ["보필"];
 
 // 금액 확인 버튼과 자동 시작이 함께 쓰는 공통 검사. 부품 주문·수동 업체·시트 문제를 막는다.
 function preparationProblem(job: Job): string | null {
+  if (isRecipientPurged(job)) return RECIPIENT_PURGED_BLOCK;
   if (isPartsOrder(job)) return `${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`;
   const action = vendorAction(entryForJob(job) ?? normalizeChannelName(job.sourceSystem));
   if (action && !action.serverPrepare) return `${action.label} 업체는 자동 금액 확인 대상이 아닙니다. 발주 형태별 작업에서 진행해 주세요.`;
@@ -1101,7 +1104,7 @@ function VendorOrderActions({ job, loading, onNotice, onMarkDone, onUndoDone }: 
         {done ? (
           <>
             <p className="text-xs text-emerald-700">{job.vendorOrderDone?.doneAt ? `${formatDateTime(job.vendorOrderDone.doneAt)} ${job.vendorOrderDone.doneByName} 완료 표시` : "발주 완료"}</p>
-            {job.vendorOrderDone?.doneAt ? <Button variant="outline" size="sm" disabled={loading} onClick={() => onUndoDone(job)}><Undo2 className="h-4 w-4" />완료 표시 취소</Button> : null}
+            {job.vendorOrderDone?.doneAt ? <Button variant="outline" size="sm" disabled={loading || isRecipientPurged(job)} title={isRecipientPurged(job) ? RECIPIENT_PURGED_BLOCK : undefined} onClick={() => onUndoDone(job)}><Undo2 className="h-4 w-4" />완료 표시 취소</Button> : null}
           </>
         ) : (
           <AlertDialog>
@@ -1254,6 +1257,9 @@ export default function OrderOpsApp() {
   const [vendorNotice, setVendorNotice] = useState("");
   const [vendorNoOrders, setVendorNoOrders] = useState<VendorNoOrderRecord[]>([]);
   const [workerStatus, setWorkerStatus] = useState<{ lastSeenAt?: string; state?: string } | null>(null);
+  const [retentionStatus, setRetentionStatus] = useState<RetentionStatus | null>(null);
+  // 90일 보존 판정용. 목록을 새로 불러올 때마다 기준 시각과 센터 대기열을 갱신한다.
+  const [retentionCheck, setRetentionCheck] = useState<{ now: number; centerQueue: Record<string, unknown> | null }>(() => ({ now: Date.now(), centerQueue: null }));
   const [loginStop, setLoginStop] = useState<LoginStop | null>(null);
   const [resumingLogin, setResumingLogin] = useState(false);
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(() => new Set());
@@ -1265,7 +1271,7 @@ export default function OrderOpsApp() {
   const visibleJobs = jobs.filter((job) => {
     if (job.orderKind === PARTS_ORDER_KIND) return false;
     const matchesChannel = !selectedChannel || normalizeChannelName(job.sourceSystem) === selectedChannel;
-    const matchesSearch = `${job.filename} ${job.sourceSystem} ${(job.rows ?? []).map((row) => `${row.orderId} ${row.productName} ${row.recipientName}`).join(" ")}`.toLowerCase().includes(jobSearch.toLowerCase());
+    const matchesSearch = `${job.filename} ${job.sourceSystem} ${(job.rows ?? []).map((row) => `${row.orderId ?? ""} ${row.productName ?? ""} ${row.recipientName ?? ""}`).join(" ")}`.toLowerCase().includes(jobSearch.toLowerCase());
     const matchesStatus = jobFilter === "all" || (jobFilter === "completed" ? job.status === "COMPLETED" : ["READY", "AWAITING_REVIEW", "REVIEWED", "QUEUED", "SUBMIT_QUEUED", "RUNNING"].includes(job.status));
     return matchesChannel && matchesSearch && matchesStatus;
   });
@@ -1282,7 +1288,7 @@ export default function OrderOpsApp() {
     });
   }
 
-  const rows = activeJob?.rows ?? previewRows;
+  const rows = activeJob ? recipientDisplayRows<OrderRow>(activeJob) : previewRows;
   const orderSummary = useMemo(
     () => ({
       total: rows.length,
@@ -1333,12 +1339,16 @@ export default function OrderOpsApp() {
     if (!silent) setLoading(true);
     try {
       // 회사 PC 응답 기록은 보조 정보다. 읽기 실패가 작업 목록 갱신을 막지 않게 한다.
-      const [data, noOrders, heartbeat] = await Promise.all([listOrderJobs(), listVendorNoOrders(),
-        Promise.resolve().then(() => getWorkerStatus()).catch(() => null)]);
+      const [data, noOrders, heartbeat, retention] = await Promise.all([listOrderJobs(), listVendorNoOrders(),
+        Promise.resolve().then(() => getWorkerStatus()).catch(() => null),
+        Promise.resolve().then(() => getRetentionStatus()).catch(() => null)]);
+      const centerQueue = await Promise.resolve().then(() => listCenterQueue()).catch(() => null);
       const refreshedJobs = data as Job[];
       setJobs(refreshedJobs);
       setVendorNoOrders(noOrders);
       setWorkerStatus(heartbeat ?? null);
+      setRetentionStatus(retention ?? null);
+      setRetentionCheck({ now: Date.now(), centerQueue: (centerQueue as Record<string, unknown> | null) ?? null });
       try { setLoginStop(await getLoginStop()); } catch { /* 마지막으로 확인한 정지 알림을 유지한다. */ }
       if (generation !== uploadGeneration.current || hasUpload.current) return;
       if (activeJob) {
@@ -1744,6 +1754,7 @@ export default function OrderOpsApp() {
             finally { setResumingLogin(false); }
           }}>{loginStop.resumeRequest ? '회사 PC 확인 대기' : '다시 켜기'}</Button>
         </div>}
+        <RetentionNotice jobs={jobs} status={retentionStatus} centerQueue={retentionCheck.centerQueue} now={retentionCheck.now} />
         <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3">
             <div>
@@ -1859,7 +1870,7 @@ export default function OrderOpsApp() {
                   조건에 맞는 주문 작업이 없습니다.
                 </div>
               ) : (
-                <Table><TableHeader><TableRow><TableHead className="w-10"><input type="checkbox" aria-label="보이는 주문 작업 전체 선택" className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={selectAll.selectable === 0} checked={selectAll.checked} ref={(element) => { if (element) element.indeterminate = selectAll.indeterminate; }} onChange={() => setSelectedJobIds((prev) => toggleSelectAll(visibleJobs, prev))} /></TableHead><TableHead>주문 작업</TableHead><TableHead>채널</TableHead><TableHead>건수</TableHead><TableHead>상태</TableHead></TableRow></TableHeader><TableBody>{visibleJobs.map((job) => <TableRow key={job.id} data-state={activeJob?.id === job.id ? "selected" : undefined} className={activeJob?.id === job.id ? "bg-blue-50/80" : "hover:bg-slate-50"}><TableCell className="w-10"><span title={jobDeleteBlock(job) ?? undefined}><input type="checkbox" aria-label={`${job.filename} 선택`} className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={Boolean(jobDeleteBlock(job))} checked={selectedJobIds.has(job.id)} onChange={() => toggleJobSelection(job.id)} /></span></TableCell><TableCell className="max-w-[280px] whitespace-normal"><button onClick={() => void openJob(job.id)} className="w-full text-left"><span className="line-clamp-2 text-sm font-medium leading-6">{job.filename}</span><span className="mt-1 block text-sm font-medium tabular-nums text-slate-600">{formatDateTime(job.updatedAt)}</span></button></TableCell><TableCell><span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">{job.sourceSystem || "미지정"}</span></TableCell><TableCell>{job.totalRows}</TableCell><TableCell><button aria-label={`${job.filename} 상세 열기`} onClick={() => void openJob(job.id)}><Badge className={statusClass(job.status)}>{statusLabel(job.status)}</Badge></button></TableCell></TableRow>)}</TableBody></Table>
+                <Table><TableHeader><TableRow><TableHead className="w-10"><input type="checkbox" aria-label="보이는 주문 작업 전체 선택" className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={selectAll.selectable === 0} checked={selectAll.checked} ref={(element) => { if (element) element.indeterminate = selectAll.indeterminate; }} onChange={() => setSelectedJobIds((prev) => toggleSelectAll(visibleJobs, prev))} /></TableHead><TableHead>주문 작업</TableHead><TableHead>채널</TableHead><TableHead>건수</TableHead><TableHead>상태</TableHead></TableRow></TableHeader><TableBody>{visibleJobs.map((job) => <TableRow key={job.id} data-state={activeJob?.id === job.id ? "selected" : undefined} className={activeJob?.id === job.id ? "bg-blue-50/80" : "hover:bg-slate-50"}><TableCell className="w-10"><span title={jobDeleteBlock(job) ?? undefined}><input type="checkbox" aria-label={`${job.filename} 선택`} className="h-4 w-4 accent-blue-600 disabled:cursor-not-allowed" disabled={Boolean(jobDeleteBlock(job))} checked={selectedJobIds.has(job.id)} onChange={() => toggleJobSelection(job.id)} /></span></TableCell><TableCell className="max-w-[280px] whitespace-normal"><button onClick={() => void openJob(job.id)} className="w-full text-left"><span className="line-clamp-2 text-sm font-medium leading-6">{job.filename}</span><span className="mt-1 block text-sm font-medium tabular-nums text-slate-600">{formatDateTime(job.updatedAt)}</span></button></TableCell><TableCell><span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">{job.sourceSystem || "미지정"}</span></TableCell><TableCell>{job.totalRows}</TableCell><TableCell><button aria-label={`${job.filename} 상세 열기`} onClick={() => void openJob(job.id)}><Badge className={statusClass(job.status)}>{statusLabel(job.status)}</Badge></button>{isRecipientPurged(job) ? <span className="mt-1 block text-xs text-slate-600">{RECIPIENT_PURGED_LABEL}</span> : null}</TableCell></TableRow>)}</TableBody></Table>
               )}
             </div>
             </aside>
@@ -1875,7 +1886,7 @@ export default function OrderOpsApp() {
                   <p className="w-full text-xs font-semibold tracking-wide text-slate-600">주문 상세</p>
                   <h2 className="break-all text-base font-semibold leading-7">{currentTitle}</h2>
                   {activeJob ? (
-                    <Badge className={statusClass(activeJob.status)}>{statusLabel(activeJob.status)}</Badge>
+                    <><Badge className={statusClass(activeJob.status)}>{statusLabel(activeJob.status)}</Badge>{isRecipientPurged(activeJob) ? <Badge className="border-slate-300 bg-slate-100 text-slate-700">{RECIPIENT_PURGED_LABEL}</Badge> : null}</>
                   ) : previewRows.length ? (
                     <Badge className="border-sky-200 bg-sky-50 text-sky-700">저장 전 미리보기</Badge>
                   ) : null}
@@ -1906,7 +1917,7 @@ export default function OrderOpsApp() {
             </div>
 
             {!activeJob && sourceWorkbook ? <WorkbookSheetPicker source={sourceWorkbook} selectedSheet={selectedSheet} disabled={loading} onSelect={(sheet) => { if (uploadWorkbook && !loading) selectUploadSheet(uploadWorkbook, filename, sheet, uploadTarget); }} /> : null}
-            {activeJob ? <div className="border-b border-[#d5dae1] px-4 py-3 text-sm">처리 시트: {activeJob.selectedSheet || "미선택"}{activeJob.sourceWorkbook?.sheets.some(sheet => sheet.state !== "visible") ? " · 숨김 시트 있음 (처리 제외)" : ""}{sheetProblem ? <p role="alert" className="mt-2 text-amber-800">{sheetProblem}</p> : null}</div> : null}
+            {activeJob && isRecipientPurged(activeJob) ? <RecipientPurgedNotice job={activeJob} /> : activeJob ? <div className="border-b border-[#d5dae1] px-4 py-3 text-sm">처리 시트: {activeJob.selectedSheet || "미선택"}{activeJob.sourceWorkbook?.sheets.some(sheet => sheet.state !== "visible") ? " · 숨김 시트 있음 (처리 제외)" : ""}{sheetProblem ? <p role="alert" className="mt-2 text-amber-800">{sheetProblem}</p> : null}</div> : null}
             {duplicateFiles.length ? <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">같은 날짜·같은 업체의 발주서가 이미 {duplicateFiles.length}개 있습니다. 수정본·추가본인지 확인해 주세요. 자동 차단하지 않습니다.<ul className="mt-2 list-inside list-disc">{duplicateFiles.map((job) => <li key={job.id}>{job.filename}</li>)}</ul></div> : null}
 
             {!activeJob && uploadTarget ? <p className="border-b border-[#d5dae1] bg-emerald-50/60 px-4 py-3 text-sm text-emerald-900">업체 카드에서 올린 발주서: {uploadTarget.channel} · {vendorAction(uploadTarget.channel)?.label ?? uploadTarget.method} · 저장하면 이 업체 회차의 오늘 발주로 표시됩니다.</p> : null}
@@ -1925,7 +1936,7 @@ export default function OrderOpsApp() {
               </TabsContent>
               <TabsContent value="review" className="mt-4">
                 {activeJob?.lastReport && !activeJob.report ? <section aria-label="이전 처리 결과" className="mb-4 rounded-lg border border-[#d5dae1] p-4"><h3 className="font-semibold">이전 처리 결과 (센터 복귀·제외 전, 읽기 전용)</h3><p className="my-2 text-sm text-slate-600">이 결과는 승인에 사용할 수 없습니다. 사유를 확인한 뒤 남은 행의 금액 확인을 다시 실행해 주세요.</p><ul className="space-y-2 text-sm">{activeJob.lastReport.details.map((detail, index) => <li key={`${detail.lineNo}-${index}`}>{detail.lineNo}행 · {statusLabel(detail.status)} · {detail.reason}</li>)}</ul></section> : null}
-                {activeJob?.rows?.some(row => row.centerQueueId) ? <div className="mb-4 space-y-2 rounded-lg border border-amber-200 p-4"><h3 className="font-semibold">함께 포함한 센터 발주</h3>{activeJob.rows.filter(row => row.centerQueueId).map(row => <div key={row.centerQueueId} className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>{row.productName} · {row.quantity}개 · {row.recipientName} · {row.sourceFile} {row.sourceLineNo}행</span><Button variant="outline" disabled={loading || !["READY", "HOLD", "FAILED", "AWAITING_REVIEW", "REVIEWED"].includes(activeJob.status)} onClick={() => void removeCenter(row.centerQueueId!)}>빼고 대기열로 돌리기</Button></div>)}</div> : null}
+                {activeJob?.rows?.some(row => row.centerQueueId) ? <div className="mb-4 space-y-2 rounded-lg border border-amber-200 p-4"><h3 className="font-semibold">함께 포함한 센터 발주</h3>{recipientDisplayRows<OrderRow>(activeJob).filter(row => row.centerQueueId).map(row => <div key={row.centerQueueId} className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>{row.productName} · {row.quantity}개 · {row.recipientName} · {row.sourceFile} {row.sourceLineNo}행</span><Button variant="outline" disabled={loading || !["READY", "HOLD", "FAILED", "AWAITING_REVIEW", "REVIEWED"].includes(activeJob.status)} onClick={() => void removeCenter(row.centerQueueId!)}>빼고 대기열로 돌리기</Button></div>)}</div> : null}
                 <WorkerReviewPanel
                   job={activeJob}
                   loading={loading}
@@ -1987,6 +1998,32 @@ export default function OrderOpsApp() {
   );
 }
 
+// 수령인 정보를 지운 작업. 주문 기록(주문번호·날짜·건수·상품·금액·승인)만 남아 있고 다시 주문·승인할 수 없다.
+function RecipientPurgedNotice({ job }: { job: Job }) {
+  return (
+    <div role="status" className="border-b border-slate-300 bg-slate-100 px-4 py-3 text-sm text-slate-800">
+      <p className="font-semibold">{RECIPIENT_PURGED_LABEL}</p>
+      <p className="mt-1">삭제 시각 {formatDateTime(job.recipientPurge?.purgedAt ?? "")}{job.recipientPurge?.completedAt ? ` · 주문 완료 ${formatDateTime(job.recipientPurge.completedAt)}` : ""}. 수령인 이름·연락처·주소·메모는 되돌릴 수 없게 지웠고 주문번호·날짜·건수·상품·금액·승인 기록만 남겼습니다.</p>
+      <p className="mt-1">{RECIPIENT_PURGED_BLOCK}</p>
+    </div>
+  );
+}
+
+// 90일이 지났지만 자동 삭제하지 않고 남긴 작업의 건수. 사람이 상태를 확인해야 한다.
+// 센터 대기열을 읽지 못하면 센터 포함 작업은 완료를 확인할 수 없어 보존(확인 필요)으로 센다. 감시기도 같은 규칙으로 지우지 않는다.
+function RetentionNotice({ jobs, status, centerQueue, now }: { jobs: Job[]; status: RetentionStatus | null; centerQueue: Record<string, unknown> | null; now: number }) {
+  const summary = useMemo(() => retentionSummary({ jobs: Object.fromEntries(jobs.map((job) => [job.id, job])), ...(centerQueue ? { "center-queue": centerQueue } : {}) }, now), [jobs, centerQueue, now]);
+  if (!summary.keptTotal) return null;
+  const reasons = (Object.keys(RETENTION_KEEP_LABELS) as RetentionKeepReason[]).filter((key) => summary.kept[key] > 0);
+  return (
+    <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+      <p className="font-semibold">완료 후 90일 수령인 정보 자동 삭제에서 제외한 작업 {summary.keptTotal}건 · 상태를 확인해 주세요</p>
+      <ul className="mt-1 list-inside list-disc">{reasons.map((key) => <li key={key}>{RETENTION_KEEP_LABELS[key]}: {summary.kept[key]}건</li>)}</ul>
+      <p className="mt-1 text-xs text-amber-900">확인 전에는 수령인 정보를 지우지 않습니다.{status?.lastRunAt ? ` 회사 PC 마지막 자동 정리 ${formatDateTime(status.lastRunAt)} · 삭제 ${status.purged ?? 0}건${status.mode === "preview" ? " (미리보기)" : ""}` : ""}</p>
+    </div>
+  );
+}
+
 function AuditLogPanel({ job }: { job: Job | null }) {
   if (!job) {
     return (
@@ -2040,6 +2077,7 @@ function WorkerHeartbeatBadge({ status }: { status: { lastSeenAt?: string; state
 }
 
 function submissionProblem(job: Job, now = Date.now()): string | null {
+  if (isRecipientPurged(job)) return RECIPIENT_PURGED_BLOCK;
   const report = job.report;
   if (job.sourceSystem !== "보필") return "실제 주문은 보필만 가능합니다. 다른 업체의 제출은 잠겨 있습니다.";
   if (!report || !["AWAITING_REVIEW", "REVIEWED"].includes(job.status)) return "최신 금액 확인 결과를 기다려 주세요.";
@@ -2098,9 +2136,10 @@ function WorkerReviewPanel({
   const submissionEligible = !blockedReason;
   const submissionInProgress = job.status === "SUBMIT_QUEUED" || (job.status === "RUNNING" && job.executionMode === "SUBMIT");
   const submissionCompleted = job.status === "COMPLETED";
+  const displayRows = recipientDisplayRows<OrderRow>(job);
   const shippingRows = report.details
     .filter((detail) => (detail.shippingNotes?.length ?? 0) > 0)
-    .map((detail) => ({ detail, row: job.rows?.find((candidate) => candidate.lineNo === detail.lineNo) }));
+    .map((detail) => ({ detail, row: displayRows.find((candidate) => candidate.lineNo === detail.lineNo) }));
 
   return (
     <div className="space-y-4">
@@ -2178,7 +2217,7 @@ function WorkerReviewPanel({
         </div>
         {report.details.length ? (
           <div className="mt-4 min-w-0 space-y-3">
-            {reviewGroups(report.details, job.rows).map((group) => {
+            {reviewGroups(report.details, displayRows).map((group) => {
               const source = group.entries.find(({ row }) => row)?.row;
               const grouped = group.orderGroup !== null;
               return (

@@ -104,6 +104,12 @@ export async function getWorkerStatus() {
   return await request<{ lastSeenAt?: string; state?: string } | null>("worker-status/local-daemon");
 }
 
+// 회사 PC 감시기의 수령인 정보 자동 삭제 마지막 실행 기록(시각·모드·건수만).
+export type RetentionStatus = { lastRunAt?: string; mode?: string; purged?: number; due?: number; kept?: number };
+export async function getRetentionStatus() {
+  return await request<RetentionStatus | null>("worker-status/recipient-retention");
+}
+
 export type LoginStop = { id: string; paused: boolean; at: string; reason: string; resumeRequest?: { stopId: string; by: string; at: string } };
 export async function getLoginStop() { return await request<LoginStop | null>('login-guard'); }
 export async function resumeLoginStop(stopId: string) {

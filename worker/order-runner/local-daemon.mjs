@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { updateJobWithCenters } from './center-queue.mjs';
 import { defaultEnvFile, loadEnvironmentDetailed, SecretVaultError } from './secret-vault.mjs';
 import { createLoginGuard } from './login-guard.mjs';
+import { applyRecipientRetention, isRecipientPurged, retentionSummary, RECIPIENT_RETENTION_LIMIT } from './recipient-retention.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export { defaultEnvFile };
@@ -17,7 +18,7 @@ export function loadEnvironment(file = defaultEnvFile, options) {
 export function eligible(id, job, env, now = Date.now()) {
   const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const bofeel = value => ['보필', 'bofeel'].includes(norm(value));
-  if (!/^[-0-9A-Za-z_]{1,64}$/.test(id) || !job || job.orderKind === 'UNASSIGNED_PARTS' || !['QUEUED', 'SUBMIT_QUEUED'].includes(job.status)) return false;
+  if (!/^[-0-9A-Za-z_]{1,64}$/.test(id) || !job || isRecipientPurged(job) || job.orderKind === 'UNASSIGNED_PARTS' || !['QUEUED', 'SUBMIT_QUEUED'].includes(job.status)) return false;
   if ((norm(job.sourceSystem) && !bofeel(job.sourceSystem)) || !Array.isArray(job.rows) || !job.rows.length ||
       !job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && bofeel(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem))) return false;
   if (!job.scheduledPreparation) return true;
@@ -81,6 +82,85 @@ export function startHeartbeat({ database, queuePath, isBusy = () => false, inte
   const timer = schedule(beat, intervalMs);
   timer?.unref?.();
   return { beat, timer };
+}
+
+// 수령인 정보 자동 삭제(완료 후 90일). 1시간마다 확인하고 마지막 실행이 하루 안이면 건너뛴다.
+// 상태 기록에는 시각·모드·건수·이유 코드만 남긴다. 실패해도 주문 처리에는 영향을 주지 않는다.
+export const RETENTION_CHECK_MS = 60 * 60_000;
+export const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
+export const RETENTION_FIRST_DELAY_MS = 2 * 60_000;
+export function retentionStatusPath(queuePath = 'order-ops/jobs') {
+  return [...heartbeatPath(queuePath).split('/').slice(0, -1), 'recipient-retention'].join('/');
+}
+const parentPath = queuePath => queuePath.split('/').filter(Boolean).slice(0, -1).join('/');
+export function retentionMode(env = {}) {
+  const mode = String(env.RECIPIENT_RETENTION_MODE ?? '').trim().toLowerCase();
+  return ['off', 'preview'].includes(mode) ? mode : 'apply';
+}
+// 감시기 자신이 만드는 임시 파일만 지운다(원자적 저장 중 비정상 종료로 남은 .tmp). 사람이 둔 파일은 건드리지 않는다.
+export const DAEMON_TEMP_FILES = Object.freeze(['local-daemon-state.json.tmp', 'login-stop.json.tmp']);
+export function cleanupDaemonTempFiles(localDir, { now = Date.now(), minAgeMs = 10 * 60_000 } = {}) {
+  const removed = [];
+  for (const name of DAEMON_TEMP_FILES) {
+    const file = join(localDir, name);
+    try {
+      if (existsSync(file) && now - statSync(file).mtimeMs >= minAgeMs) { unlinkSync(file); removed.push(name); }
+    } catch { /* 다음 실행에서 다시 시도한다. */ }
+  }
+  return removed;
+}
+// preview는 읽기만 한다. apply는 order-ops 공통 부모에서 트랜잭션한다.
+export async function runRecipientRetention({ database, queuePath = 'order-ops/jobs', mode = 'apply', now = () => new Date(), force = false }) {
+  if (mode === 'off') return { state: 'OFF' };
+  const statusRef = database.ref(retentionStatusPath(queuePath));
+  const started = now();
+  if (!force) {
+    const last = (await statusRef.get()).val();
+    const lastAt = Date.parse(last?.lastRunAt ?? '');
+    // 한도만큼 지웠다면 남은 대상이 있을 수 있어 다음 확인 때 이어서 한다.
+    if (last?.mode === mode && !(last.purged >= RECIPIENT_RETENTION_LIMIT) && Number.isFinite(lastAt) && started.getTime() - lastAt >= 0 && started.getTime() - lastAt < RETENTION_INTERVAL_MS) return { state: 'NOT_DUE' };
+  }
+  const rootRef = database.ref(parentPath(queuePath));
+  let purgedIds = [], summary;
+  if (mode === 'preview') {
+    summary = retentionSummary((await rootRef.get()).val() || {}, started.getTime());
+  } else {
+    const result = await rootRef.transaction(root => {
+      purgedIds = [];
+      if (root === null) return root;
+      summary = retentionSummary(root, started.getTime());
+      if (!summary.due) return; // 지울 대상이 없으면 쓰지 않는다.
+      const applied = applyRecipientRetention(root, started);
+      purgedIds = applied.purgedIds;
+      return purgedIds.length ? applied.root : undefined;
+    }, undefined, false);
+    if (!result?.committed) purgedIds = [];
+  }
+  const value = { lastRunAt: started.toISOString(), mode, purged: purgedIds.length, due: summary?.due ?? 0,
+    kept: summary?.keptTotal ?? 0, keptByReason: summary?.kept ?? {}, retentionDays: summary?.retentionDays ?? 90 };
+  await statusRef.set(value);
+  return { state: 'DONE', ...value, purgedIds };
+}
+export function startRecipientRetention({ database, queuePath, env = {}, isBusy = () => false, log = () => {}, localDir, schedule = setInterval, delay = setTimeout, now = () => new Date() }) {
+  const mode = retentionMode(env);
+  let running = false;
+  const check = async () => {
+    if (running || isBusy()) return; // 주문 처리 중에는 다음 확인으로 미룬다.
+    running = true;
+    try {
+      if (localDir) { const removed = cleanupDaemonTempFiles(localDir, { now: now().getTime() }); if (removed.length) log('', 'DAEMON_TEMP_CLEANED', 0, { keys: removed }); }
+      const result = await runRecipientRetention({ database, queuePath, mode, now });
+      if (result.state === 'DONE') log('', 'RECIPIENT_RETENTION_DONE', 0, { mode, purged: result.purged, kept: result.kept, due: result.due });
+    } catch {
+      log('', 'RECIPIENT_RETENTION_FAILED', 0, { mode });
+    } finally { running = false; }
+  };
+  if (mode === 'off') return { check, mode };
+  const first = delay(() => { check(); }, RETENTION_FIRST_DELAY_MS);
+  first?.unref?.();
+  const timer = schedule(() => { check(); }, RETENTION_CHECK_MS);
+  timer?.unref?.();
+  return { check, mode, timer };
 }
 
 // 로그인 정지 확인 간격. 새 작업을 시작하기 직전에는 간격과 관계없이 항상 확인한다.
@@ -212,6 +292,7 @@ export async function main() {
   }, fail);
   setInterval(tick, 1000); // 예약 시각 도달도 확인. 큐 읽기는 실시간 구독만 사용한다.
   startHeartbeat({ database, queuePath, isBusy: () => dispatcher.isBusy() });
+  startRecipientRetention({ database, queuePath, env, isBusy: () => dispatcher.isBusy(), log, localDir });
   log('', 'DAEMON_READY', 0, { secretSource });
   } catch (error) {
     log('', 'DAEMON_START_FAILED', 0);
