@@ -3,6 +3,9 @@ $ErrorActionPreference = 'Stop'
 $node = (Get-Command node -ErrorAction Stop).Source
 $daemon = Join-Path $PSScriptRoot 'local-daemon.mjs'
 if (!(Test-Path -LiteralPath $EnvFile) -or !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'dist/index.js'))) { throw '환경 파일과 워커 빌드를 먼저 준비하세요.' }
+# 비밀값 보관소가 이 계정에서 풀리는지, 평문 전환 상태가 올바른지 설치 전에 확인한다(값은 출력하지 않음).
+& $node (Join-Path $PSScriptRoot 'secret-vault-cli.mjs') verify --env-file $EnvFile
+if ($LASTEXITCODE -ne 0) { throw '비밀값 확인 실패. 위 안내에 따라 보관소를 고친 뒤 다시 설치하세요.' }
 & (Join-Path $PSScriptRoot 'stop-local-daemon.ps1') -EnvFile $EnvFile -TaskName $TaskName
 $release = Join-Path (Split-Path -Parent $EnvFile) ('runner/' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -Path $release -ItemType Directory -Force | Out-Null
@@ -17,7 +20,7 @@ foreach ($path in $tracked) {
   New-Item -Path (Split-Path -Parent $target) -ItemType Directory -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $relative) -Destination $target
 }
-foreach ($name in @('local-daemon.mjs','run-local-daemon.ps1','stop-local-daemon.ps1','uninstall-local-daemon.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $release }
+foreach ($name in @('local-daemon.mjs','secret-vault.mjs','secret-vault-cli.mjs','run-local-daemon.ps1','stop-local-daemon.ps1','uninstall-local-daemon.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $release }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dist') -Destination $release -Recurse
 & robocopy (Join-Path $PSScriptRoot 'node_modules') (Join-Path $release 'node_modules') /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw '실행 의존성 복사 실패' }

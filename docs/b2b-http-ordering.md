@@ -707,7 +707,7 @@ recipientSource에 `비고 센터명` 또는 `파일명 센터명`을 기록하�
 
 `worker/order-runner/local-daemon.mjs`가 Firebase 작업 변경을 실시간 구독하고 보필 `QUEUED`·`SUBMIT_QUEUED` 작업을 하나씩 기존 `dist/index.js`로 실행한다. Apps Script와 같은 업체·부품 제외·예약 준비 기준으로 선별한다. 승인·클레임·제출 원장·센터 예약은 기존 워커가 확인한다. 예약 준비를 쓰려면 별도로 `ENABLE_ORDER_PREPARATION_SCHEDULING=true`가 필요하다.
 
-비밀값은 저장소 밖 `%USERPROFILE%/.membership-order/worker.env`와 그 파일이 가리키는 서비스 계정 JSON에 둔다. `FIREBASE_SERVICE_ACCOUNT_FILE`은 환경 파일 기준 상대 경로 또는 절대 경로다. 감시기가 파일 내용을 자식의 `FIREBASE_SERVICE_ACCOUNT_JSON`으로 전달한다. Python은 이 PC에 준비된 Codex 런타임 Python을 사용한다. 현재 제출 스위치는 false이고 최종 승인 키가 없으므로 준비만 허용한다. 비밀값을 명령줄에 넣지 않는다.
+비밀값은 2026-12-22부터 `worker.env`와 같은 폴더의 Windows DPAPI 암호화 보관소 `secrets.dpapi`를 우선 읽는다(현재 계정 전용, 풀리지 않으면 평문으로 넘어가지 않고 멈춤). 보관소가 없고 `SECRET_STORE=dpapi`도 없을 때만 기존 평문 `%USERPROFILE%/.membership-order/worker.env`와 `FIREBASE_SERVICE_ACCOUNT_FILE`(환경 파일 기준 상대 또는 절대 경로)을 쓴다. 감시기가 서비스 계정 내용을 자식의 `FIREBASE_SERVICE_ACCOUNT_JSON`으로 전달한다. 전환·새 PC 이전 절차는 `docs/local-pc-secrets-migration.md`를 따른다. Python은 `worker.env`의 `B2B_HTTP_PYTHON`이 우선이고 없으면 이 사용자 폴더의 Codex 런타임 Python을 사용한다. 현재 제출 스위치는 false이고 최종 승인 키가 없으므로 준비만 허용한다. 비밀값을 명령줄에 넣지 않는다.
 
 설치: `npm --prefix worker/order-runner run build` 후 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/install-local-daemon.ps1`을 실행한다. 작업 이름은 `MembershipOrderLocalDaemon`이다. 검증한 실행 파일·빌드·의존성을 `%USERPROFILE%/.membership-order/runner/설치시각-고유번호`에 복사하고 그 복사본으로 운영한다. 이후 개발 폴더의 수정·빌드는 운영 실행에 반영되지 않는다. 갱신은 새 요청을 멈추고 검증한 다음 다시 설치한다. 현재 사용자 로그온 시 숨김 PowerShell이 숨김 Node를 시작하고 감시기가 종료되면 실행기 반복문이 10초 뒤 다시 시작한다. 실행기 자체 실패는 스케줄러의 재시작 설정으로 보완한다. 재부팅 후 해당 사용자가 로그인해야 작동하며 PC가 꺼지거나 잠자면 즉시 처리는 불가능하다. 설치는 관리자 권한·계정 암호 저장을 요구하지 않는다.
 

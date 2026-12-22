@@ -5,22 +5,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { updateJobWithCenters } from './center-queue.mjs';
+import { defaultEnvFile, loadEnvironmentDetailed, SecretVaultError } from './secret-vault.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const defaultEnvFile = 'C:/Users/woori/.membership-order/worker.env';
-export function loadEnvironment(file = defaultEnvFile) {
-  const env = { ...process.env };
-  for (const line of readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
-    if (!match) throw new Error('환경 파일 형식 오류');
-    let value = match[2];
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-    env[match[1]] = value;
-  }
-  env.FIREBASE_SERVICE_ACCOUNT_JSON = readFileSync(resolve(dirname(file), env.FIREBASE_SERVICE_ACCOUNT_FILE), 'utf8');
-  env.B2B_HTTP_PYTHON = 'C:/Users/woori/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe';
-  return env;
+export { defaultEnvFile };
+// 비밀값은 Windows 암호화 보관소(secret-vault.mjs)를 우선 읽는다. 보관소가 없을 때만 기존 평문 worker.env를 쓴다.
+export function loadEnvironment(file = defaultEnvFile, options) {
+  return loadEnvironmentDetailed(file, options).env;
 }
 export function eligible(id, job, env, now = Date.now()) {
   const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
@@ -146,10 +137,21 @@ export function createDispatcher({ database, env, spawnWorker = spawn, journal, 
 export async function main() {
   const localDir = dirname(process.argv[2] || defaultEnvFile);
   mkdirSync(join(localDir, 'logs'), { recursive: true });
-  const log = (id, status, durationMs) => appendFileSync(join(localDir, 'logs', `${new Date().toISOString().slice(0, 10)}.jsonl`), JSON.stringify({ at: new Date().toISOString(), jobId: id, status, durationMs }) + '\n');
+  // extra에는 이유 코드와 키 이름만 넣는다. 값은 기록하지 않는다.
+  const log = (id, status, durationMs, extra = {}) => appendFileSync(join(localDir, 'logs', `${new Date().toISOString().slice(0, 10)}.jsonl`), JSON.stringify({ at: new Date().toISOString(), jobId: id, status, durationMs, ...extra }) + '\n');
   const stop = status => { log('', status, 0); throw new Error(status); };
   try {
-  const env = loadEnvironment(process.argv[2] || defaultEnvFile);
+  let loaded;
+  try { loaded = loadEnvironmentDetailed(process.argv[2] || defaultEnvFile); } catch (error) {
+    if (!(error instanceof SecretVaultError)) throw error;
+    // 보관소가 있는데 풀리지 않으면 평문으로 넘어가지 않고 이유를 남긴 뒤 멈춘다.
+    log('', 'SECRET_VAULT_FAILED', 0, { reason: error.code, keys: error.keys });
+    throw error;
+  }
+  const { env, source: secretSource, leftovers, absent } = loaded;
+  if (leftovers.length) log('', 'PLAINTEXT_SECRETS_REMAIN', 0, { keys: leftovers });
+  // 준비 전용 보관소: 제출용 값이 없으면 기존처럼 워커가 제출을 HOLD한다. 키 이름만 남긴다.
+  if (absent.length) log('', 'SUBMISSION_SECRETS_ABSENT', 0, { keys: absent });
   // OS 소켓 독점: 오래된 PID 파일 때문에 중복 실행하지 않는다.
   const singleton = createServer();
   await new Promise((ok, fail) => { singleton.once('error', () => { log('', 'DAEMON_ALREADY_RUNNING', 0); fail(new Error('포트 사용 중')); }); singleton.listen(17463, '127.0.0.1', ok); });
@@ -191,7 +193,12 @@ export async function main() {
   }, fail);
   setInterval(tick, 1000); // 예약 시각 도달도 확인. 큐 읽기는 실시간 구독만 사용한다.
   startHeartbeat({ database, queuePath, isBusy: () => dispatcher.isBusy() });
-  log('', 'DAEMON_READY', 0);
-  } catch { log('', 'DAEMON_START_FAILED', 0); throw new Error('감시기 시작 실패'); }
+  log('', 'DAEMON_READY', 0, { secretSource });
+  } catch (error) {
+    log('', 'DAEMON_START_FAILED', 0);
+    const failure = new Error('감시기 시작 실패');
+    if (error?.exitCode) failure.exitCode = error.exitCode; // 결정적 보관소 오류는 실행기가 재시작하지 않는다.
+    throw failure;
+  }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(() => process.exit(1));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => process.exit(error?.exitCode || 1));

@@ -137,6 +137,8 @@
 
 ## 미결 사항
 
+- 2026-12-22 회사 PC 비밀값 보관소 전환 대기: `import` → 재설치(로그 `secretSource: vault` 확인) → `remove-plaintext --confirm` 순서로 지휘자가 실행한다. 다른 공용 PC로 옮길 때는 `docs/local-pc-secrets-migration.md`를 따르며 원장 키는 새로 만들지 않는다. 전환 뒤에는 Codex 샌드박스 계정 등 다른 Windows 계정에서 `loadEnvironment()`로 운영 비밀값을 읽을 수 없다.
+
 - 2026-11-17 서버 준비 미시작 진단: GitHub의 주문 워크플로는 여전히 수동 비활성 상태이고 즉시 실행기는 설치 확인이 필요하다. 운영자가 준비 실행을 별도로 승인한 뒤에만 워크플로 활성화와 즉시 실행기 설치·접근 검증을 진행하고 준비 요청을 다시 누른다. 지금은 운영 설정을 바꾸거나 워크플로를 실행하지 않는다. 11-17 후속: 예약 실행을 없앤 코드가 `main`에 올라간 뒤에만 워크플로를 켠다(먼저 켜면 예전 예약이 돈다). 순서는 푸시→secret·변수 확인→Apps Script 코드 교체·`checkSetup`→Firebase `status` 인덱스 추가→`gh workflow enable`→`setup`→보류 작업 준비 요청이다. 이로움 작업의 서버 준비 요청은 이 경로로 실행되지 않으며 별도 지시가 필요하다.
 
 - 센터 대기열의 운영 Firebase 부모 트랜잭션 권한·ETag/CORS와 운영 규모의 충돌·전송 비용은 미검증이다. 이번 범위에서 실제 운영 데이터 쓰기는 금지다. 시간표 밖 발주처의 시각·방식과 사이트 상품/옵션 연결은 기존 확인 과제이며, 늦게 올린 센터 상품·제외된 상품은 수동 단독 작업으로 처리한다. `docs/center-order-queue.md` 참조.
@@ -165,6 +167,8 @@
 9. B2B HTTP: 보필 운영 큐의 준비·승인 제출 코드와 PREPARE 우편번호 조회를 연결했지만 실제 고객 주소·금액·분리형 옵션의 운영 검증은 수행하지 않았다. 기존 원본 17건의 실제 제출 가능 판정은 갱신하지 않았다. 이로움 HTTP는 운영 대상에서 제외하며 이로움의 Playwright 옵션·다품목, 할인·추가 배송비 비영 조합, 이전 원장 키의 이관 확인이 남았다. 보필을 켜려면 지휘자가 반영 후 저장소 변수 `ENABLE_B2B_HTTP_CART=true`, `ENABLE_B2B_HTTP_SUBMIT=true`, `B2B_HTTP_SUBMIT_VENDORS=bofeel`을 설정한다. 제출만 끄려면 두 번째 변수를 false로 바꾸거나 업체 목록을 비우고, 준비도 끄려면 첫 번째 변수를 false로 바꾼다. 기본 꺼짐과 기존 승인·원장·잠금·UNKNOWN 중단을 유지하며 이번 작업은 실제 사이트 요청·제출·설정 변경·workflow 실행을 하지 않는다. 자세한 운영 조건은 `docs/b2b-http-ordering.md`를 따른다.
 
 ## 변경 기록
+
+- 2026-12-22 [cardinalfish] 외부 개발자 지적 6번: 회사 PC 감시기가 비밀값 5종(보필 비밀번호·최종 승인 코드·원장 키·GitHub 토큰·서비스 계정 JSON)을 `worker.env` 옆 Windows DPAPI 현재 계정 전용 보관소 `secrets.dpapi`(사용자·SYSTEM만 접근)에서 우선 읽게 했다. 보관소가 손상·다른 PC·값 누락이면 평문으로 넘어가지 않고 `SECRET_VAULT_FAILED`를 남기고 종료 코드 78로 멈추며 실행기도 반복하지 않는다. 보관소가 없고 `SECRET_STORE=dpapi`도 없을 때만 기존 평문을 쓴다. 관리 명령 `secret-vault-cli.mjs`(import·verify·remove-plaintext --confirm·register·export-transfer)와 공용 PC 이전 절차 `docs/local-pc-secrets-migration.md`를 추가했고 감시기 기본 경로·Python 경로의 사용자 이름 고정을 없앴다. 실제 Windows에서 가짜 값으로 왕복·권한·손상·누락·78 중단을 시험했다. 실제 비밀값 이전·감시기 재설치·커밋·푸시는 하지 않았으며 이 PC 전환은 지휘자 단계다. 증거는 `.orca-routing/tasks/b17a6e6d002347e9/evidence.json`이다.
 
 - 2026-12-22 [cardinalfish] 주문 관리 목록에 체크박스·전체 선택(보이는 행만)·선택 삭제를 추가했다(`job-selection.mjs`). 회사 PC 처리 중(QUEUED·RUNNING·SUBMIT_QUEUED), 완료, 실제 제출 기록이 있는 작업은 선택할 수 없고, 하나라도 막히면 트랜잭션 전체를 거부한다. 선택 삭제는 센터 예약을 대기열로 돌리고 같은 작업의 `center-queue/firstJobs` 항목도 지우며(기존 단건 삭제는 유지), 브라우저가 최상위 auditLogs에 쓸 수 없어 `order-ops/auditLogs`에 한 줄 남긴다. 주문 원장은 건드리지 않는다.
 
@@ -304,3 +308,4 @@
 - 2026-12-16 [cardinalfish] 운영 업체별 발주 현황에서 시간대별 구분선을 추가하고 업체 카드의 내부 여백을 줄였다. 구분선을 2px 진한 회색으로 바꾸고, 발주 없음 체크칸을 접수 시간 줄 오른쪽 끝으로 옮겨 카드 한 줄을 줄였다.
 - 2026-12-22 [cardinalfish] 같은 Firebase의 기존 영업 대시보드 경로를 정리했다. 사내 새 사이트로 최종 가져오기(영업일지 534·거래처 474·계정 10) 뒤 새 사이트를 입력 저장으로 배포했고, GitHub 기존 대시보드 수집 작업 4개를 껐다. `erp`·`data`·`sj_*`를 PC(저장소 밖)에 백업하고 `database.rules.json`에서 `erp`·`data` 공개 규칙을 지워 운영 DB에 반영했다(익명 401 확인, `order-ops`는 그대로). `sj_*`는 출처 불명이라 공개 상태로 남겼다.
 - 2026-12-22 [cardinalfish] 쓰는 앱이 없는 Firebase `sj_targets`·`sj_entries`·`sj_users` 공개 규칙도 지웠다(백업 후, 익명 401 확인). 운영 DB에서 열려 있는 경로는 없고 `order-ops`만 허용 계정 규칙이다.
+- 2026-12-22 [cardinalfish] 보필 상품 연결표에서 SLT-10을 맨 뒤로 옮겨 기존 상품 순서를 되돌렸다(66907cd 이후 실패하던 `test_bofeel_catalog` 1건 해결, Python 169건 통과).

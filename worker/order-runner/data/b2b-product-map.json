@@ -102,27 +102,6 @@
       ]
     },
     {
-      "model": "SLT-10",
-      "supplierSignal": false,
-      "optionLabel": "색상",
-      "names": [
-        "SLT-10",
-        "SLT10",
-        "성인용보행기 SLT-10"
-      ],
-      "goodsNo": "1000000574",
-      "options": [
-        {
-          "name": "블랙",
-          "optionSno": "6980"
-        },
-        {
-          "name": "오렌지",
-          "optionSno": "6981"
-        }
-      ]
-    },
-    {
       "model": "동행(sk-130)",
       "optionLabel": "색상",
       "names": [
@@ -751,6 +730,27 @@
         {
           "name": "100개이상",
           "optionSno": "6641"
+        }
+      ]
+    },
+    {
+      "model": "SLT-10",
+      "supplierSignal": false,
+      "optionLabel": "색상",
+      "names": [
+        "SLT-10",
+        "SLT10",
+        "성인용보행기 SLT-10"
+      ],
+      "goodsNo": "1000000574",
+      "options": [
+        {
+          "name": "블랙",
+          "optionSno": "6980"
+        },
+        {
+          "name": "오렌지",
+          "optionSno": "6981"
         }
       ]
     }

@@ -54,3 +54,7 @@ next-env.d.ts
 firebase-debug.log*
 database-debug.log*
 ui-debug.log*
+
+# 로컬 비밀값 보관소·이전 파일 (커밋 금지)
+*.dpapi
+*.motransfer
