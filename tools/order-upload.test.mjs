@@ -361,9 +361,13 @@ test('금액 확인 화면은 발주서를 대조하고 묶음 총액을 한 번
   ] } };
   const snapshot = JSON.stringify(job);
   const html = renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, { job, loading: false, onDecision: () => {}, onFinalSubmit: () => assert.fail('제출 금지') }));
-  assert.equal((html.match(/배송지 묶음 1/g) || []).length, 1);
-  assert.equal((html.match(/결제금액 1,006,000원/g) || []).length, 1);
-  assert.equal((html.match(/배송비 0원/g) || []).length, 1);
+  // 접힌 "상세 보기"에는 원문 사유가 그대로 남는다. 보이는 영역에서만 총액이 한 번 나와야 한다.
+  const visible = html.replace(/<details[\s\S]*?<\/details>/g, '');
+  assert.equal((visible.match(/배송지 묶음 1/g) || []).length, 1);
+  assert.equal((visible.match(/결제금액 1,006,000원/g) || []).length, 1);
+  assert.equal((visible.match(/배송비 없음/g) || []).length, 1);
+  assert.doesNotMatch(visible, /1006000원|배송비 0원/);
+  assert.equal((html.match(/결제금액 1006000원, 배송비 0원/g) || []).length, 2, '원문 사유는 상세 보기에 보존');
   assert.match(html, /배송지 묶음 1<\/h4><span[^>]*>보류<\/span>/);
   for (const text of ['가상주문B', '가상수취인', '01000000000', '가상동 2호', '가상품목B', '모의색상B', '모의 메모', '가상납품처', 'TEST-B', '모의확정B', '가상 우편번호 확정', '10,000원', '개별 확인']) assert.ok(html.includes(text), text);
   assert.equal((html.match(/상품 금액/g) || []).length, 1);

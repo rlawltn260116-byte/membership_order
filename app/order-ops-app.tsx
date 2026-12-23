@@ -1,6 +1,6 @@
 "use client";
 
-import { reviewGroups, reviewReason, formatWon, workerHeartbeatView } from "../worker/order-runner/review-display.mjs";
+import { reviewGroups, reviewReason, formatWon, workerHeartbeatView, reviewCardView, shippingFeeLabel, quantityText } from "../worker/order-runner/review-display.mjs";
 import { submissionContent, approvalAmountProblem } from "../worker/order-runner/order-approval.mjs";
 import { analyzeDestination, centerOrderContext, RECIPIENT_MAX_LENGTH } from "../worker/order-runner/b2b-destination.mjs";
 import { classifyOrderRow, partitionOrderRows, isPartsOrder, PARTS_ORDER_LABEL, PARTS_ORDER_KIND } from "../worker/order-runner/order-classification.mjs";
@@ -2193,8 +2193,7 @@ function WorkerReviewPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="font-semibold">금액 확인 상세</h3>
-            <p className="mt-1 text-sm text-slate-600">실행기 {report.workerId} · 시작 {formatDateTime(report.startedAt)} · 종료 {formatDateTime(report.finishedAt)}</p>
-            {report.transport === "HTTP" ? <p className="mt-2 text-sm text-amber-900">{job.sourceSystem} HTTP 준비 결과 · 배송지는 신규 입력 · 최종 금액·결제 검증 전에는 제출 잠금</p> : null}
+            <p className="mt-1 text-sm text-slate-600">{job.sourceSystem} 확인 {formatDateTime(report.finishedAt)}</p>
             <p className="mt-1 text-sm text-slate-700">
               {submissionCompleted
                 ? `${job.sourceSystem} 주문 제출 완료${report.submittedRows ? ` · ${report.submittedRows}건` : ""}`
@@ -2202,6 +2201,11 @@ function WorkerReviewPanel({
                   ? "운영자가 승인한 실제 주문 확정을 회사 PC가 처리하고 있습니다."
                   : "금액 확인 결과와 배송정보를 확인한 뒤 주문하기에서 승인 코드를 한 번 입력하세요. 검토 수락과 최종 승인이 함께 기록됩니다."}
             </p>
+            <details className="mt-1 text-xs text-slate-500">
+              <summary className="cursor-pointer select-none">실행 정보</summary>
+              <p className="mt-1">실행기 {report.workerId} · 시작 {formatDateTime(report.startedAt)} · 종료 {formatDateTime(report.finishedAt)}{report.transport ? ` · 방식 ${report.transport}` : ""}</p>
+              {report.transport === "HTTP" ? <p className="mt-0.5">배송지는 신규 입력 · 최종 금액·결제 검증 전에는 제출 잠금</p> : null}
+            </details>
           </div>
           {alreadyReviewed ? (
             <Badge className={review?.state === "ON_HOLD" ? statusClass("HOLD") : statusClass("REVIEWED")}>
@@ -2218,39 +2222,98 @@ function WorkerReviewPanel({
         {report.details.length ? (
           <div className="mt-4 min-w-0 space-y-3">
             {reviewGroups(report.details, displayRows).map((group) => {
-              const source = group.entries.find(({ row }) => row)?.row;
               const grouped = group.orderGroup !== null;
+              const card = reviewCardView(group);
+              const { header } = card;
+              const showAmount = grouped || group.amounts !== null || group.amountConflict;
               return (
                 <section key={group.key} className="min-w-0 overflow-hidden rounded-lg border border-[#c5ced9]">
-                  {grouped ? (
-                    <div className="space-y-1 border-b border-[#c5ced9] bg-slate-100 px-3 py-2 text-sm [overflow-wrap:anywhere]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="font-semibold">배송지 묶음 {group.orderGroup}</h4>
-                        <Badge className={statusClass(group.status)}>{group.status === "READY" ? "검증 완료" : group.status === "HOLD" ? "보류" : "실패"}</Badge>
-                        <span>{group.entries.length}행</span>
-                        <span className="font-semibold">결제금액 {formatWon(group.amounts?.total)} · 배송비 {formatWon(group.amounts?.fee)}</span>
-                        {group.amountConflict ? <span className="font-semibold text-rose-700">보고 금액 불일치 · 확인 필요</span> : null}
-                      </div>
-                      <p>{source?.recipientName || "수취인 미확인"} · {[source?.address, source?.addressDetail].filter(Boolean).join(" ") || "주소 미확인"}</p>
+                  <div className="space-y-0.5 border-b border-[#c5ced9] bg-slate-100 px-3 py-2 text-sm [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <h4 className="font-semibold">{grouped ? `배송지 묶음 ${group.orderGroup}` : "개별 주문"}</h4>
+                      <Badge className={statusClass(group.status)}>{group.status === "READY" ? "검증 완료" : group.status === "HOLD" ? "보류" : "실패"}</Badge>
+                      {group.entries.length > 1 ? <span className="text-xs text-slate-500">{group.entries.length}행</span> : null}
+                      <span className="font-medium">{header.name || "수취인 미확인"}</span>
+                      <span className="text-slate-600">{header.phone || "연락처 없음"}</span>
+                      {showAmount ? (
+                        <span className="ml-auto flex flex-wrap items-baseline justify-end gap-x-2">
+                          {group.amountConflict ? (
+                            <span className="font-semibold text-rose-700">보고 금액 불일치 · 확인 필요</span>
+                          ) : (
+                            <>
+                              <span className="font-semibold">결제금액 {formatWon(group.amounts?.total)}</span>
+                              <span className="text-xs text-slate-500">{shippingFeeLabel(group.amounts?.fee)}</span>
+                            </>
+                          )}
+                        </span>
+                      ) : null}
                     </div>
-                  ) : null}
-                  <div className="divide-y divide-slate-200">
-                    {group.entries.map(({ detail, row }, index) => (
-                      <div key={`${detail.lineNo}-${index}`} className="min-w-0 p-3 text-sm [overflow-wrap:anywhere]">
-                        <div className="grid min-w-0 grid-cols-1 gap-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:gap-x-4">
-                          <p><strong>{detail.lineNo}행 · 발주서</strong> · 주문번호 {row?.orderId || "-"} · {row?.recipientName || "수취인 미확인"} · {row?.recipientPhone || "연락처 없음"} · {[row?.zipcode, row?.address, row?.addressDetail].filter(Boolean).join(" ") || "주소 없음"}</p>
-                          <div className="flex min-w-0 flex-wrap items-start gap-1"><strong>{job.sourceSystem} 결과</strong><Badge className={statusClass(detail.status)}>{statusLabel(detail.status)}</Badge><span>{reviewReason(detail.reason, grouped)}</span></div>
-                          <p>품명 {row?.productName || "-"} · 옵션 {row?.option || "없음"} · 수량 {row?.quantity || "-"}{row?.memo ? ` · 메모 ${row.memo}` : ""}{row?.destination ? ` · 납품처 ${row.destination}` : ""}</p>
-                          <p className="text-slate-600">상품 ID {detail.productId || "미확정"} · 확정 옵션 {detail.optionName || "미확정"} · 수량 {detail.quantity ?? "-"}{detail.addressMode ? ` · ${detail.addressMode === "shippingNew" ? "직접 입력" : "신규 배송지"}` : ""}</p>
-                          <p className="text-slate-600 sm:col-start-2">{detail.postcodeDecision || "우편번호 판정 미확인"}{typeof detail.unitPrice === "number" && Number.isFinite(detail.unitPrice) && typeof detail.quantity === "number" && Number.isFinite(detail.quantity) ? ` · 상품 금액 ${formatWon(detail.unitPrice)} × ${detail.quantity} = ${formatWon(detail.unitPrice * detail.quantity)}` : ""}</p>
-                        </div>
-                        {detail.submissionState === "UNKNOWN" ? <p className="mt-1 font-semibold text-rose-700">UNKNOWN · 결과 불명확: 주문내역 확인 전 재시도 금지</p> : null}
-                        {detail.reviewNotes?.length ? <p className="mt-1 font-medium text-amber-800">특이사항: {detail.reviewNotes.join(" / ")}</p> : null}
-                        {detail.orderNumber ? <p className="mt-1 font-semibold text-emerald-700">주문번호 {detail.orderNumber}</p> : null}
-                        {detail.submittedAt ? <p className="mt-1 text-xs text-slate-600">제출 {formatDateTime(detail.submittedAt)}</p> : null}
-                      </div>
-                    ))}
+                    <p className="text-slate-700">{header.postcode ? `(${header.postcode}) ` : ""}{header.address || "주소 미확인"}</p>
                   </div>
+                  <div className="divide-y divide-slate-200">
+                    {card.entries.map(({ detail, row, view, differs, showDestination, siteOption, quantityMismatch, readyExtra }, index) => {
+                      const ready = detail.status === "READY";
+                      const quantity = quantityText(row?.quantity);
+                      const problemReason = ready ? "" : reviewReason(detail.reason, true);
+                      return (
+                        <div key={`${detail.lineNo}-${index}`} className="min-w-0 px-3 py-2 text-sm [overflow-wrap:anywhere]">
+                          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,9rem)_3.5rem_minmax(0,8.5rem)_5.5rem]">
+                            <strong className="col-start-1 row-start-1 min-w-0">{row?.productName || "발주서 행 정보 없음"}</strong>
+                            <div className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-baseline gap-x-2 text-slate-600 sm:contents">
+                              {row?.option ? <span className="min-w-0 sm:col-start-2 sm:row-start-1">{row.option}</span> : null}
+                              <span className="sm:col-start-3 sm:row-start-1 sm:text-right">{quantity}</span>
+                              {row?.orderId ? <span className="min-w-0 text-xs text-slate-400 sm:col-start-4 sm:row-start-1">{row.orderId}</span> : null}
+                            </div>
+                            <span className="col-start-2 row-start-1 text-right sm:col-start-5">
+                              {ready ? (
+                                <span className="whitespace-nowrap text-xs font-medium text-emerald-700">✓ {detail.submissionState === "SUBMITTED" ? "주문 접수" : "확인 완료"}</span>
+                              ) : (
+                                <Badge className={statusClass(detail.status)}>{statusLabel(detail.status)}</Badge>
+                              )}
+                            </span>
+                          </div>
+                          {differs.name || differs.phone ? (
+                            <p className="mt-1 font-medium text-amber-800">받는 분 다름: {[differs.name ? view.name || "수취인 미확인" : "", differs.phone ? view.phone || "연락처 없음" : ""].filter(Boolean).join(" · ")}</p>
+                          ) : null}
+                          {differs.address ? (
+                            <p className="mt-1 font-medium text-amber-800">배송지 다름: {view.postcode ? `(${view.postcode}) ` : ""}{view.address || "주소 미확인"}</p>
+                          ) : null}
+                          {showDestination ? <p className="mt-1 text-xs text-slate-500">납품처 {row?.destination}</p> : null}
+                          {row?.memo ? <p className="mt-1 text-xs text-slate-600">메모 {row.memo}</p> : null}
+                          {siteOption ? <p className="mt-1 text-xs font-medium text-amber-800">{job.sourceSystem} 옵션: {siteOption}</p> : null}
+                          {quantityMismatch ? (
+                            <p className="mt-1 font-semibold text-rose-700">수량 다름: 발주서 {quantityMismatch.sheet} · {job.sourceSystem} {quantityMismatch.site}</p>
+                          ) : null}
+                          {problemReason ? <p className="mt-1 text-red-800">{problemReason}</p> : null}
+                          {readyExtra ? <p className="mt-1 text-slate-700">{readyExtra}</p> : null}
+                          {detail.submissionState === "UNKNOWN" ? <p className="mt-1 font-semibold text-rose-700">UNKNOWN · 결과 불명확: 주문내역 확인 전 재시도 금지</p> : null}
+                          {detail.reviewNotes?.length ? <p className="mt-1 font-medium text-amber-800">특이사항: {detail.reviewNotes.join(" / ")}</p> : null}
+                          {detail.orderNumber ? <p className="mt-1 font-semibold text-emerald-700">주문번호 {detail.orderNumber}</p> : null}
+                          {detail.submittedAt ? <p className="mt-1 text-xs text-slate-600">제출 {formatDateTime(detail.submittedAt)}</p> : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <details className="border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    <summary className="cursor-pointer select-none font-medium text-slate-700">상세 보기</summary>
+                    <div className="mt-2 space-y-3">
+                      {card.entries.map(({ detail, row }, index) => (
+                        <dl key={`info-${detail.lineNo}-${index}`} className="grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
+                          <dt className="col-span-2 font-semibold text-slate-700">{detail.lineNo}행 · {row?.productName || "발주서 행 정보 없음"}</dt>
+                          <dt>상품 ID</dt><dd>{detail.productId || "미확정"}</dd>
+                          <dt>확정 옵션</dt><dd>{detail.optionName || "미확정"}</dd>
+                          <dt>확정 수량</dt><dd>{detail.quantity ?? "-"}</dd>
+                          {detail.addressMode ? <><dt>배송지 입력</dt><dd>{detail.addressMode === "shippingNew" ? "직접 입력" : "신규 배송지"}</dd></> : null}
+                          <dt>우편번호</dt><dd>{detail.postcodeDecision || "우편번호 판정 미확인"}</dd>
+                          {typeof detail.unitPrice === "number" && Number.isFinite(detail.unitPrice) && typeof detail.quantity === "number" && Number.isFinite(detail.quantity)
+                            ? <><dt>상품 금액</dt><dd>{formatWon(detail.unitPrice)} × {detail.quantity} = {formatWon(detail.unitPrice * detail.quantity)}</dd></>
+                            : null}
+                          {row?.destination ? <><dt>납품처 원문</dt><dd>{row.destination}</dd></> : null}
+                          {detail.reason ? <><dt>원문 사유</dt><dd>{detail.reason}</dd></> : null}
+                        </dl>
+                      ))}
+                    </div>
+                  </details>
                 </section>
               );
             })}

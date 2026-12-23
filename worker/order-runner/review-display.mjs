@@ -53,3 +53,112 @@ export function workerHeartbeatView(status, now = Date.now()) {
   if (age > HEARTBEAT_STALE_MS) return { tone: 'stale', label: `회사 PC 응답 없음 · 마지막 ${when}`, minutes };
   return { tone: 'ok', label: `회사 PC 정상 · ${when}${status?.state === 'RUNNING' ? ' · 작업 실행 중' : ''}`, minutes };
 }
+
+// ── 금액 확인 상세 카드 표시 판단 ──
+// 화면에 무엇을 숨기고 무엇을 보일지만 정한다. 다른 값은 숨기지 않는다는 원칙을 지킨다.
+const spaced = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+const compact = value => String(value ?? '').normalize('NFC').replace(/[\s_/,"]+/g, '').toLowerCase();
+// 납품처 비교용. 구분자는 공백으로 바꾸되 단어 경계는 지킨다("시험로 1 23"과 "시험로 12 3"은 다르다).
+const words = value => String(value ?? '').normalize('NFC').replace(/[_/,"]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+const stripNameMark = value => {
+  let text = value;
+  for (let pass = 0; pass < 3; pass++) text = text.replace(/\s*님$/, '').replace(/([가-힣])\s*[dh]$/i, '$1');
+  return text;
+};
+const TIER_PART = /^\d+개\s*(?:[~-]\s*\d+개|이상)$/;
+
+// 우편번호는 확정 판정 값을 우선하고, 없으면 발주서 값을 쓴다.
+export function confirmedPostcode(detail, row) {
+  const match = /우편번호 확정:\s*(\d{5})/.exec(detail?.postcodeDecision ?? '');
+  return match ? match[1] : spaced(row?.zipcode);
+}
+
+export function recipientView(row, detail) {
+  return { name: spaced(row?.recipientName), phone: spaced(row?.recipientPhone), postcode: confirmedPostcode(detail, row),
+    address: spaced([row?.address, row?.addressDetail].filter(Boolean).join(' ')) };
+}
+
+// 행의 수취인·연락처·주소가 머리글과 다를 때만 true. 발주서 행이 없으면 보일 값이 없다.
+export function recipientDifferences(entry, header) {
+  if (!entry?.row) return { name: false, phone: false, address: false };
+  const own = recipientView(entry.row, entry.detail);
+  return { name: own.name !== header.name, phone: own.phone !== header.phone,
+    address: own.address !== header.address || own.postcode !== header.postcode };
+}
+
+// 납품처 원문이 이미 보이는 주소(+수취인)와 같은 내용이면 true. 조금이라도 다르면 보인다.
+export function destinationRedundant(row) {
+  const destination = words(row?.destination);
+  if (!destination) return true;
+  const address = words([row?.address, row?.addressDetail].filter(Boolean).join(' '));
+  if (!address) return false;
+  if (destination === address) return true;
+  // 주소 뒤에 붙은 꼬리만 수취인 이름으로 보고, 님·D/H 표기 정리는 그 꼬리에만 적용한다.
+  const name = words(row?.recipientName);
+  if (!name || !destination.startsWith(`${address} `)) return false;
+  const tail = destination.slice(address.length + 1);
+  return tail === name || stripNameMark(tail) === stripNameMark(name);
+}
+
+// 사이트 확정 옵션에서 수량 구간("1개 ~ 2개")과 "기본 옵션"을 뺀 사람이 읽을 옵션.
+export function siteOptionLabel(optionName) {
+  return spaced(optionName).split(' / ').map(part => part.trim())
+    .filter(part => part && !TIER_PART.test(part) && part !== '기본 옵션').join(' / ');
+}
+
+// 사이트 옵션이 발주서 옵션과 다르게 적혀 있을 때만 표시할 값을 돌려준다.
+export function siteOptionNote(sheetOption, optionName) {
+  const label = siteOptionLabel(optionName);
+  // 발주서에는 옵션이 있는데 사이트에는 고를 옵션이 없으면 그 차이도 보인다.
+  if (!label && spaced(optionName) && spaced(sheetOption)) return '옵션 없음';
+  if (!label || compact(label) === compact(sheetOption)) return '';
+  return label === '옵션 미확정' ? '미확정' : label;
+}
+
+const sheetQuantity = value => {
+  const match = /^\s*([\d,]+)\s*(?:개|ea)?\s*$/i.exec(String(value ?? ''));
+  return match ? Number(match[1].replaceAll(',', '')) : null;
+};
+// 발주서 수량과 확정 수량이 다르면 { sheet, site }를 돌려준다.
+export function quantityMismatch(row, detail) {
+  const site = detail?.quantity;
+  if (!row || typeof site !== 'number' || !Number.isFinite(site)) return null;
+  const sheet = sheetQuantity(row.quantity);
+  return sheet === site ? null : { sheet: spaced(row.quantity) || '없음', site };
+}
+
+// 정상 행의 정해진 안내 문구와 금액 문구를 빼고 남는 내용. 남는 내용은 화면에 보인다.
+const READY_BOILERPLATE = ['HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료.', '실제 제출 잠금은 별도입니다.', 'HTTP 주문 접수 번호를 확인했습니다.'];
+export function readyReasonExtra(reason = '') {
+  let text = reviewReason(reason, true);
+  for (const phrase of READY_BOILERPLATE) text = text.replaceAll(phrase, '');
+  return spaced(text);
+}
+
+export function shippingFeeLabel(fee) {
+  if (fee === 0) return '배송비 없음';
+  return typeof fee === 'number' && Number.isFinite(fee) ? `배송비 ${formatWon(fee)}` : '배송비 미확인';
+}
+
+// 카드 한 장의 머리글과 행별 표시 판단을 한 번에 만든다.
+export function reviewCardView(group) {
+  const source = group.entries.find(({ row }) => row);
+  const header = source ? recipientView(source.row, source.detail) : { name: '', phone: '', postcode: '', address: '' };
+  const entries = group.entries.map(entry => {
+    const { row, detail } = entry;
+    const differs = recipientDifferences(entry, header);
+    return { ...entry, view: recipientView(row, detail), differs,
+      showDestination: Boolean(row?.destination) && !destinationRedundant(row),
+      siteOption: siteOptionNote(row?.option, detail.optionName),
+      quantityMismatch: quantityMismatch(row, detail),
+      readyExtra: detail.status === 'READY' ? readyReasonExtra(detail.reason) : '' };
+  });
+  return { header, entries };
+}
+
+// 발주서 수량 표시. 숫자만 있으면 "개"를 붙인다. 저장값이 숫자여도 동작한다.
+export function quantityText(value) {
+  const text = spaced(value);
+  if (!text) return '-';
+  return /^\d[\d,]*$/.test(text) ? `${text}개` : text;
+}
