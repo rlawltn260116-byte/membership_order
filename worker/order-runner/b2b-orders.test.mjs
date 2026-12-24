@@ -376,7 +376,8 @@ test("제출 잠금·검토 이력·증명·승인 시각·한 행 제한을 각
   for (const change of [{ claimedFromStatus: "QUEUED" }, { rows: [row(), row()] }, { executionMode: "PREPARE" },
     { dashboardReview: { ...value.dashboardReview, reviewedFromStatus: "AWAITING_REVIEW" } },
     { dashboardReview: { ...value.dashboardReview, approvalProof: "잘못된증명" } },
-    { dashboardReview: { ...value.dashboardReview, finalSubmissionApprovedAt: new Date(Date.now() + 60_000).toISOString() } },
+    { dashboardReview: { ...value.dashboardReview, finalSubmissionApprovedAt: new Date(Date.now() + 3 * 60_000).toISOString() } },
+    { dashboardReview: { ...value.dashboardReview, finalSubmissionApprovedAt: "잘못된 시각" } },
     { dashboardReview: { ...value.dashboardReview, finalSubmissionApprovedAt: new Date(Date.now() - 31 * 60_000).toISOString() } }]) assert(submissionProblem({ ...value, ...change }, env));
 });
 
@@ -703,4 +704,17 @@ test("운영 페이지와 워커는 같은 규칙으로 행별 승인 금액 존
     value.report.details[0].settlePrice = bad;
     assert.equal(groupApprovedAmount(value, [1]), null);
   }
+});
+
+test("승인 시각은 시계 차이로 미래 2분까지만 허용하고 다른 증명이 틀리면 시각이 맞아도 막힌다", () => {
+  const { value, env } = approved();
+  const at = ms => ({ ...value, dashboardReview: { ...value.dashboardReview, finalSubmissionApprovedAt: new Date(Date.now() + ms).toISOString() } });
+  assert.equal(submissionProblem(at(90_000), env), null);
+  assert(submissionProblem(at(130_000), env));
+  assert.equal(submissionProblem(at(-29 * 60_000), env), null);
+  assert(submissionProblem(at(-31 * 60_000), env));
+  const proofs = { ...value.dashboardReview };
+  assert(submissionProblem({ ...at(30_000), dashboardReview: { ...at(30_000).dashboardReview, approvalProof: "a".repeat(64) } }, env));
+  assert(submissionProblem({ ...at(30_000), dashboardReview: { ...at(30_000).dashboardReview, contentApprovalProof: "a".repeat(64) } }, env));
+  assert.ok(proofs);
 });

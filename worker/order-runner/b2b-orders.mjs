@@ -4,7 +4,7 @@ export { splitDestination } from "./b2b-destination.mjs";
 // 상품 연결·배송지별 준비 계획. 외부 요청과 고객정보 저장을 하지 않는다.
 import { readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { submissionContent, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
+import { submissionContent, approvalTimeStatus, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
 import { resolveBofeelPostcode } from "./bofeel-postcode.mjs";
 
@@ -245,8 +245,7 @@ export function submissionProblem(job, env = process.env, time = Date.now()) {
       (plan.groups[0].vendor !== "bofeel" && job.rows.length !== 1)) return "한 번에 검증된 배송지 주문 한 건만 제출할 수 있습니다.";
   const key = env.FINAL_SUBMISSION_APPROVAL_KEY ?? "";
   const request = review.submissionRequestId ?? "";
-  const approved = Date.parse(review.finalSubmissionApprovedAt ?? "");
-  if (!Number.isFinite(approved) || time < approved || time - approved > 30 * 60_000) return "최종 승인이 만료되었거나 시각이 잘못되었습니다.";
+  if (approvalTimeStatus(review.finalSubmissionApprovedAt, time) !== "ok") return "최종 승인이 만료되었거나 시각이 잘못되었습니다.";
   if (key.length < 12 || !/^[A-Za-z0-9-]{8,100}$/.test(request)) return "최종 승인 설정이 불완전합니다.";
   const expected = createHash("sha256").update(`${job.id}:${request}:${key}`).digest("hex");
   const proof = review.approvalProof ?? "";

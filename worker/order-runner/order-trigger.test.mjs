@@ -191,6 +191,6 @@ test('요청받은 보필 제출(SUBMIT_QUEUED)도 승인 증명 없이는 제�
   const worker = await workerHarness(jobs, env, () => assert.fail('승인 없는 제출 준비 금지'));
   await worker.run();
   assert.equal(worker.jobs.G0000001bofeel.status, 'HOLD');
-  assert.match(worker.jobs.G0000001bofeel.report.details[0].reason, /최종 승인 코드/);
+  assert.match(worker.jobs.G0000001bofeel.report.details[0].reason, /입력한 승인 코드가 회사 PC에 저장된 코드와 다릅니다/);
   assert.deepEqual(worker.ledger, []);
 });

@@ -68,3 +68,31 @@ export function submissionContent(job) {
   return JSON.stringify([String(job.sourceSystem ?? ""), String(job.filename ?? job.sourceFile ?? ""), String(job.sourceDate ?? ""),
     String(job.selectedSheet ?? ""), String(job.sourceWorkbook?.filename ?? ""), sheets, rows]);
 }
+
+// 승인 시각 검사. 승인 시각은 다른 PC 브라우저가 적으므로 이 PC 시계가 조금 느리면 미래로 보일 수 있다.
+// 미래는 최대 2분까지만 시계 차이로 허용하고, 30분 상한은 그대로 둔다.
+export const APPROVAL_MAX_AGE_MS = 30 * 60_000;
+export const APPROVAL_MAX_CLOCK_SKEW_MS = 2 * 60_000;
+export function approvalTimeStatus(approvedAtText, nowMs = Date.now()) {
+  const approved = Date.parse(approvedAtText ?? "");
+  if (!Number.isFinite(approved) || !Number.isFinite(nowMs)) return "invalid";
+  if (approved - nowMs > APPROVAL_MAX_CLOCK_SKEW_MS) return "future";
+  if (nowMs - approved > APPROVAL_MAX_AGE_MS) return "expired";
+  return "ok";
+}
+
+export const APPROVAL_HOLD_REASONS = {
+  proof: "입력한 승인 코드가 회사 PC에 저장된 코드와 다릅니다. 실제 주문은 실행하지 않았습니다. 금액 확인 다시 실행 후 승인 코드를 다시 넣어 주세요.",
+  content: "승인한 뒤 주문 내용이나 금액이 바뀌었습니다. 실제 주문은 실행하지 않았습니다. 금액 확인을 다시 실행한 뒤 다시 승인해 주세요.",
+  future: "승인 시각이 회사 PC 시계보다 2분 넘게 앞서 있어 시계 차이로 보류했습니다. 실제 주문은 실행하지 않았습니다. 두 PC의 시계를 맞춘 뒤 다시 승인해 주세요.",
+  expired: "최종 주문 승인이 30분을 지나 만료되었거나 승인 시각이 올바르지 않습니다. 최신 준비 결과를 다시 확인해 주세요.",
+  other: "최종 주문 승인을 확인하지 못했습니다. 금액 확인 후 다시 승인해 주세요.",
+};
+// 보류 원인별 문구. 증명값이나 코드는 문구에 넣지 않는다. 승인 코드 → 내용 증명 → 시각 순으로 먼저 틀린 것을 알린다.
+export function approvalHoldReason({ proofValid, contentProofValid, timeStatus }) {
+  if (!proofValid) return APPROVAL_HOLD_REASONS.proof;
+  if (!contentProofValid) return APPROVAL_HOLD_REASONS.content;
+  if (timeStatus === "future") return APPROVAL_HOLD_REASONS.future;
+  if (timeStatus !== "ok") return APPROVAL_HOLD_REASONS.expired;
+  return APPROVAL_HOLD_REASONS.other;
+}
