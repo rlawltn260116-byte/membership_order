@@ -50,6 +50,13 @@ export function analyzeDestination(value, vendor = "eroum", context = {}) {
     const match = /^(.*\S)\s+([가-힣*]{1,5}(?:님)?(?:\s*[DdHh])?(?:님)?)$/.exec(text);
     if (match && /\d/.test(match[1]) && !/(?:호|동|층|가|로|길|건물|아파트|빌라|주택|센터|병원|상가)(?:님)?(?:\s*[DdHh])?$/.test(match[2])) {
       address = match[1]; candidate = match[2];
+    } else if (!center.centerOrder) {
+      // 끝의 "○○센터·○○지사(담당자)"는 일반 수취인이다(사용자 지시 12-24). 바로 앞이 주소 조각으로 끝날 때만
+      // 인정해 "행복 복지센터"처럼 띄어 쓴 기관 이름이 잘려 들어가지 않게 한다.
+      const office = /^(.*\S)\s+([가-힣A-Za-z]+(?:센터|지사)(?:님|\s*[DdHh]|\s*\([^()]+\))?)$/.exec(text);
+      if (office && /\d/.test(office[1]) && /(?:\d|\d\s*(?:층|호|동)|(?:^|\s)[가-힣A-Za-z]동|\))$/.test(office[1])) {
+        address = office[1]; candidate = office[2];
+      }
     }
   }
   let name = candidate;

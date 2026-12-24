@@ -79,7 +79,7 @@ test('기존 보필 끝 이름과 주소 안 구분자를 유지하고 미확정
     assert.equal(splitDestination(text, 'bofeel')?.name, '모의인');
     assert.equal(splitDestination(text, 'eroum'), null);
   }
-  for (const text of ['가상시 모의로 1 (가상동, 가상아파트)', '가상시 모의로 1 모의센터', '가상시 모의로 1/모의인(가나림']) {
+  for (const text of ['가상시 모의로 1 (가상동, 가상아파트)', '가상시 모의로 1/모의인(가나림']) {
     assert.equal(splitDestination(text, 'bofeel'), null);
   }
 });
@@ -124,4 +124,25 @@ test('센터 꼬리의 층·호수는 주소에 보존하고 기관·지사 이�
   }
   assert.equal(analyzeDestination(address + ', 1층 ' + '가'.repeat(19) + '센터', 'bofeel',
     { filename: '가상센터.xlsx' }).status, 'HOLD');
+});
+
+test('구분자 없는 보필 납품처 끝의 센터·지사는 주소 조각 바로 뒤일 때만 수취인으로 쓴다', () => {
+  for (const [value, address, name] of [
+    ['가상광역시 서구 모의로141번길 30 1층 가상센터', '가상광역시 서구 모의로141번길 30 1층', '가상센터'],
+    ['가상광역시 모의구 모의로 35 가상센터(모의인)', '가상광역시 모의구 모의로 35', '가상센터(모의인)'],
+    ['가상도 모의시 모의길 390 (모의동) 가동 가상센터', '가상도 모의시 모의길 390 (모의동) 가동', '가상센터'],
+    ['가상시 모의로 1 (모의동) 가상지사 (모의인)', '가상시 모의로 1 (모의동)', '가상지사 (모의인)'],
+    ['가상시 모의로 1 101동 202호 가상복지용구센터', '가상시 모의로 1 101동 202호', '가상복지용구센터'],
+    ['가상시 모의로 1 가상센터 D', '가상시 모의로 1', '가상센터'],
+  ]) {
+    const result = analyzeDestination(value, 'bofeel');
+    assert.deepEqual([result.status, result.address, result.name, result.centerOrder], ['READY', address, name, false], value);
+  }
+  for (const value of ['가상시 모의로 1 1층 행복 복지센터', '가상시 모의로 1 가상아파트 관리센터', '가상시 모의로 가상센터',
+    '가상시 모의로 1 1층 센터', '가상시 모의로 1 가상병원', '가상시 모의로 1 가상상가', '가상시 모의로 1 가상센터(모의인', '가상시 모의로 1 가상센터 2층']) {
+    assert.equal(analyzeDestination(value, 'bofeel').status, 'HOLD', value);
+  }
+  assert.equal(analyzeDestination(`가상시 모의로 1 ${'가'.repeat(19)}센터`, 'bofeel').reason, '수취인 길이가 사이트 제한 20자를 초과함');
+  // 파일명·비고로 확인한 회사 센터 발주는 기존 센터명 규칙을 유지한다.
+  assert.equal(analyzeDestination('가상시 모의로 1 1층 가상센터', 'bofeel', { filename: '모의센터.xlsx' }).name, '모의센터');
 });
