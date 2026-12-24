@@ -41,13 +41,13 @@ test('지번의 동·본번·부번·산 구분과 시군구가 하나라도 다
     '서울특별시 모의구 가상동 123-5', '서울특별시 모의구 가상동 산123-4', '서울특별시 다른구 가상동 123-4']) {
     assert.equal(resolveBofeelPostcode(source, response(item(undefined, ground))).decision, 'HOLD');
   }
-  assert.equal(resolveBofeelPostcode(source, response(item(), item())).decision, 'HOLD');
+  assert.equal(resolveBofeelPostcode(source, response(item(), item(undefined, undefined, '11111'))).decision, 'HOLD');
   assert.equal(resolveBofeelPostcode(source, response(item('부산 모의구 가상로 100-2'))).decision, 'HOLD');
 });
 
-test('여러 결과 중 도로명·건물 본번·부번까지 유일하게 일치해야 하고 중복 결과는 HOLD다', () => {
+test('여러 결과 중 도로명·건물 본번·부번까지 일치해야 하고 우편번호가 다른 중복 결과는 HOLD다', () => {
   const source = '서울 모의구 가상로 100-2';
-  for (const result of [response(item(), item()), response(item('서울 모의구 가상로 100')),
+  for (const result of [response(item(), item(undefined, undefined, '11111')), response(item('서울 모의구 가상로 100')),
     response(item('서울 다른구 가상로 100-2')), response(item('서울 모의구 다른로 100-2')),
     response(item('서울 모의구 가상로 101-2')), response()]) {
     assert.equal(resolveBofeelPostcode(source, result).decision, 'HOLD');
@@ -80,7 +80,7 @@ test('주소 구조·성공 코드·검색 응답·5자리 우편번호 미확�
 });
 
 test('우편번호 보류 사유는 운영 결과에 남고 같은 배송지의 다른 상품도 사이트 접근 전에 보류한다', async () => {
-  const job = input('서울 모의구 가상로 100-2', response(item(), item()));
+  const job = input('서울 모의구 가상로 100-2', response(item(), item(undefined, undefined, '11111')));
   job.rows.push({ ...job.rows[0], lineNo: 3, productName: 'BFMB5', zipcode: '00000', postcodeSearchResponse: undefined });
   const result = await prepareHttpJob(job, { runVendor: async () => assert.fail('사이트 접근 금지') });
   assert.equal(result.canSubmit, false);
@@ -143,4 +143,28 @@ test('보필몰이 전남·광주 주소를 전남광주통합특별시로 돌�
   assert.equal(resolveBofeelPostcode('광주광역시 서구 내방로 111', gwangju).postcode, '61945');
   // 다른 시·도는 여전히 섞지 않는다.
   assert.equal(resolveBofeelPostcode('전라북도 화순군 화순읍 만연로 24', response).decision, 'HOLD');
+});
+
+test('같은 건물이 건물명만 달리 여러 번 나오면 도로명·건물번호·우편번호가 모두 같을 때만 확정한다', () => {
+  const source = '서울특별시 모의구 가상로57길 37(모의동) 모의4단지 101동1204호';
+  const road = '서울특별시 모의구 가상로57길 37(모의동)', named = '서울특별시 모의구 가상로57길 37(모의동, 모의아파트)';
+  const ground = '서울특별시 모의구 모의동 1478 모의아파트';
+  const nearby = item('서울특별시 모의구 가상로57길 37-1(모의동)', '서울특별시 모의구 모의동 1478-1', '99999');
+  for (const items of [[item(road, ground), item(named, ground), nearby], [nearby, item(named, ground), item(road, ground)]]) {
+    const result = resolveBofeelPostcode(source, response(...items));
+    assert.deepEqual([result.decision, result.postcode, result.roadAddress], ['USE', '00000', road]);
+    assert.match(result.detail, /모의4단지 101동1204호/);
+    assert.equal(planOrders(input(source, response(...items))).rows[0].status, 'READY');
+  }
+  for (const items of [[item(road, ground), item(named, ground, '00001')], [item(road, ground), item(named, ground, '')],
+    [item(road, ground, ''), item(named, ground, '')], [item(road, ground, 0), item(named, ground, 0)]]) {
+    assert.equal(resolveBofeelPostcode(source, response(...items)).decision, 'HOLD');
+  }
+  // 지번으로 찾았는데 도로명 주소가 갈리거나 비어 있으면 우편번호가 같아도 확정하지 않는다.
+  const lot = '서울특별시 모의구 가상동 123-4';
+  for (const second of ['서울특별시 모의구 가상로 100-3', '서울특별시 모의구 다른로 100-2', '']) {
+    assert.match(resolveBofeelPostcode(lot, response(item(), item(second))).reason, /서로 다릅니다/);
+  }
+  assert.equal(resolveBofeelPostcode(lot, response(item(), item())).decision, 'USE');
+  assert.doesNotMatch(resolveBofeelPostcode(lot, response(item(''))).reason, /2건 이상/);
 });

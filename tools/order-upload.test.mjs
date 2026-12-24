@@ -339,7 +339,7 @@ test('우편번호의 애매한 복수 결과 사유와 특이사항을 실제 �
     sourceWorkbook: { filename, sheets: [{ name: '발주', state: 'visible' }] }, rows: [{
       lineNo: 2, sourceSheet: '발주', sourceSystem: '보필', productName: 'BFSH10', quantity: 1,
       recipientName: '모의인', recipientPhone: '01000000000', address: item.roadAddress, zipcode: '',
-      postcodeSearchResponse: { resultData: { codeData: { code: '0' }, addressData: [item, item] } } }] };
+      postcodeSearchResponse: { resultData: { codeData: { code: '0' }, addressData: [item, { ...item, zoneCode: '00001' }] } } }] };
   const result = await prepareHttpJob(job, { runVendor: async () => assert.fail('사이트 접근 금지') });
   job.report = { ...result, totalRows: 1, successRows: 0, failedRows: 0, holdRows: 1, finishedAt: new Date().toISOString(), transport: 'HTTP' };
   const html = renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel, { job, loading: false, onDecision: () => {}, onFinalSubmit: () => assert.fail('제출 금지') }));

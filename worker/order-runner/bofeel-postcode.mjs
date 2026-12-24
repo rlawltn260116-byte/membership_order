@@ -71,13 +71,20 @@ export function resolveBofeelPostcode(address, response) {
     const compared = splitAddress(source.kind === 'road' ? item.roadAddress : item.groundAddress, source.kind);
     return baseOnly(compared) && same(source, compared);
   });
-  if (candidates.length !== 1) return hold(candidates.length > 1
-    ? '시·군·구와 도로명·건물번호 또는 동·리·지번이 일치하는 결과가 2건 이상입니다.'
-    : '시·도 별칭표와 시·군·구, 도로명·건물번호 또는 동·리·지번이 정확히 일치하는 결과가 없습니다.');
-  const item = candidates[0], road = splitAddress(item.roadAddress, 'road');
+  if (!candidates.length) return hold(
+    '시·도 별칭표와 시·군·구, 도로명·건물번호 또는 동·리·지번이 정확히 일치하는 결과가 없습니다.');
+  // 같은 건물이 건물명만 달리 여러 번 나오면 도로명·건물번호·우편번호가 모두 같을 때만 한 결과로 본다(사용자 승인 12-24).
+  // 검색 순서와 관계없이 같은 값을 쓰도록 건물명이 덜 붙은 짧은 주소를 고른다.
+  const item = [...candidates].sort((a, b) => clean(a.roadAddress).length - clean(b.roadAddress).length ||
+    (clean(a.roadAddress) < clean(b.roadAddress) ? -1 : 1))[0];
+  const road = splitAddress(item.roadAddress, 'road');
+  if (candidates.length > 1 && candidates.some(other => other.zoneCode !== item.zoneCode || !same(road, splitAddress(other.roadAddress, 'road'))))
+    return hold('시·군·구와 도로명·건물번호 또는 동·리·지번이 일치하는 결과가 2건 이상이고 우편번호나 도로명 주소가 서로 다릅니다.');
   if (!baseOnly(road) || JSON.stringify(source.head) !== JSON.stringify(road.head) ||
       typeof item.zoneCode !== 'string' || !/^\d{5}$/.test(item.zoneCode))
-    return hold('유일한 검색 결과의 5자리 우편번호 또는 같은 지역의 도로명 주소를 확인할 수 없습니다.');
-  return { decision: 'USE', reason: '시·도 별칭표와 주소 본번·부번이 일치하는 검색 결과 1건을 확인했습니다.',
+    return hold('검색 결과의 5자리 우편번호 또는 같은 지역의 도로명 주소를 확인할 수 없습니다.');
+  return { decision: 'USE', reason: candidates.length > 1
+    ? `주소 본번·부번이 일치하는 검색 결과 ${candidates.length}건의 도로명 주소와 우편번호가 모두 같습니다.`
+    : '시·도 별칭표와 주소 본번·부번이 일치하는 검색 결과 1건을 확인했습니다.',
     postcode: item.zoneCode, roadAddress: clean(item.roadAddress), detail: source.detail };
 }
