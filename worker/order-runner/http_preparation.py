@@ -98,6 +98,9 @@ def eroum_option(obj, option_id=''):
     if not option_id or len(matches) != 1:
         raise LoginError('승인 옵션 ID 미확인 또는 중복')
     selected = matches[0]
+    # 추가옵션(io_type 1)·사용 중지 옵션과 두 키가 없는 응답은 기본 상품 분기로 계산할 수 없어 보류한다(12-28).
+    if selected.get('io_type') != '0' or selected.get('io_use') != '1':
+        raise LoginError('추가옵션·사용 중지 옵션 또는 옵션 형식 미확인')
     if str(selected.get('io_sold_out')) != '0':
         raise LoginError('옵션 품절·예약 또는 구매 가능 상태 미확인')
     for key in ('io_price', 'io_send_cost_type', 'io_send_cost', 'io_send_cost_free'):

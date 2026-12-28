@@ -123,3 +123,18 @@ test('공백 없는 슬래시도 상품명과 옵션을 나누고 괄호 안 슬
   assert.equal(classifyOrderRow({ productName: "성인용보행기 Let's Fly", option: '레드' }).supplier, '티에이치케이컴퍼니');
   assert.equal(classifyOrderRow({ productName: '미끄럼방지양말 YH-201(남성/겨울용)' }).supplier, '티에이치케이컴퍼니');
 });
+
+test('이로움 연결표 확장(12-28)은 다른 업체·미확인 발주처 판정을 바꾸지 않는다', () => {
+  const supplier = productName => { const result = classifyOrderRow({ productName }); return result.partsOrder ? 'PARTS' : result.supplier; };
+  // 새로 연결한 이로움 상품의 과거 표기는 공급가격표·회차 표와 같은 티에이치케이컴퍼니로 남는다.
+  for (const name of ['미끄럼방지매트리스 SC-2500 / 초록', '지팡이 BS / 와인', '지팡이 SS / 와인', '지팡이 NS / 와인', '성인용보행기 SPORTY',
+    '성인용보행기 Handy', '자세변환용구 NSBS-PC5033', '안전손잡이 URB-SG001[G]', '자세변환용구 MPG-07', '욕창예방방석 CD-07'])
+    assert.equal(supplier(name), '티에이치케이컴퍼니', name);
+  // 다른 업체 상품과 공급가격표에 없는 상품은 이로움 연결표 때문에 이로움으로 바뀌지 않는다.
+  assert.equal(supplier('성인용보행기 E:CHA(이차) / 실버'), '올비트앤');
+  assert.equal(supplier('지팡이 나래-1000 / 블랙'), '안앤락');
+  assert.equal(supplier('안전손잡이 BFSH10'), '보필');
+  for (const name of ['안전손잡이 URB-SG001[B]', '안전손잡이 LK-ST200', '욕창예방방석 BLESSON 7', '성인용보행기 롤레이터 슬림핏(SL-0680) / 블랙',
+    '지팡이 BS 부품', '지팡이 SS (사발) 부품'])
+    assert.equal(supplier(name), 'PARTS', name);
+});

@@ -20,7 +20,7 @@ def multi_case():
     first = row(quantity=2, memo='문 앞')
     second = row(line=2, quantity=3, memo='')
     second['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색')
-    option = dict(io_id='회색', io_price='4', io_sold_out='0', io_send_cost_type='1', io_send_cost='2', io_send_cost_free='3')
+    option = dict(io_id='회색', io_type='0', io_use='1', io_price='4', io_sold_out='0', io_send_cost_type='1', io_send_cost='2', io_send_cost_free='3')
     objects = {first['mapping']['productId']: product(), second['mapping']['productId']: dict(product(), it_id='PRO2022042900001', options=[option])}
     g = group(rows=[first, second]); source = eroum_source()
     with patch('http_queue.verify_eroum'):
@@ -57,6 +57,43 @@ class EroumPreparationTests(unittest.TestCase):
             if change == 'missing_price': option.pop('io_price')
             with self.subTest(change=change), self.assertRaises(LoginError): eroum_option(value, '회색')
         with self.assertRaises(LoginError): eroum_option(product(), '회색')
+        # 추가옵션·사용 중지 옵션은 기본 상품 분기로 계산하지 않고 보류한다(12-28).
+        for key, value_ in (('io_type', '1'), ('io_use', '0'), ('io_type', None), ('io_use', None)):
+            value = copy.deepcopy(obj)
+            if value_ is None: value['options'][0].pop(key)
+            else: value['options'][0][key] = value_
+            with self.subTest(key=key, value=value_), self.assertRaises(LoginError): eroum_option(value, '회색')
+
+    def test_catalog_entries_pass_mapping_check_and_field_builder_with_synthetic_objects(self):
+        """12-28 연결표의 모든 이로움 상품·옵션이 운영 대조와 상품 필드 생성을 통과하고, 판매 제한은 보류한다."""
+        from http_queue import CATALOG, check_mapping
+        source = eroum_source()
+        self.assertGreaterEqual(len(CATALOG['eroum']), 14)
+        for item in CATALOG['eroum']:
+            for option in item['options']:
+                with self.subTest(model=item['model'], option=option['name']):
+                    r = row(); r['mapping'] = dict(productId=item['it_id'], model=item['model'],
+                                                   optionName=option['name'], optionId=option['io_id'])
+                    check_mapping('eroum', r)
+                    site_options = [dict(io_id=o['io_id'], io_type='0', io_use='1', io_price='0', io_sold_out='0',
+                                         io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0')
+                                    for o in item['options'] if o['io_id']]
+                    obj = dict(product(), it_id=item['it_id'], options=site_options)
+                    fields = eroum_product_fields(source, obj, product_id=item['it_id'], option_id=option['io_id'])
+                    self.assertEqual(values(fields, 'it_id[]'), [item['it_id']])
+                    self.assertEqual(values(fields, 'io_id[]'), [option['io_id']])
+                    for change in ('wrong_option', 'wrong_product', 'soldout_item', 'reserve_item', 'min_qty'):
+                        bad, mapping = copy.deepcopy(obj), dict(r['mapping'])
+                        if change == 'wrong_option': mapping['optionId'] = option['io_id'] + 'x'
+                        if change == 'wrong_product': mapping['productId'] = 'PRO0000000000000'
+                        if change == 'soldout_item': bad['stock_status'] = 'soldout'
+                        if change == 'reserve_item': bad['stock_status'] = 'temp_soldout_reserve'
+                        if change == 'min_qty': bad['it_buy_min_qty'] = '2'
+                        with self.assertRaises(LoginError):
+                            if change.startswith('wrong'):
+                                check_mapping('eroum', dict(r, mapping=mapping))
+                            else:
+                                eroum_product_fields(source, bad, product_id=item['it_id'], option_id=option['io_id'])
 
     def test_multi_option_group_matches_each_line_server_quotes_and_amount_report(self):
         s,d,g,source,objects,renders = multi_case()

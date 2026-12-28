@@ -124,12 +124,64 @@ function approved() {
 test("확인된 기본 상품만 정확히 연결한다", () => {
   assert.equal(mapProduct("eroum", row()).productId, "PRO2022102700012");
   assert.equal(mapProduct("bofeel", row({ productName: "안전손잡이 BFSH10" })).optionId, "31");
-  for (const name of ["DYJ-03 부품", "DYJ-030", "미확인 모델", "DA-006(초록)"]) assert.equal(mapProduct("eroum", row({ productName: name })).status, "HOLD");
+  for (const name of ["DYJ-03 부품", "DYJ-030", "미확인 모델", "DA-006(파랑)"]) assert.equal(mapProduct("eroum", row({ productName: name })).status, "HOLD");
   assert.equal(mapProduct("eroum", row({ productName: "미끄럼방지매트리스 DA-006 / 회색" })).optionId, "회색");
+  // 12-28 사이트 조회로 DA-006 초록 옵션을 연결했다.
+  assert.equal(mapProduct("eroum", row({ productName: "DA-006(초록)" })).optionId, "초록");
   assert.equal(mapProduct("bofeel", row({ productName: "BFMB20 / 파스텔블루" })).optionId, "6348");
   assert.equal(planOrders(job([row({ expectedPrice: "10" })])).rows[0].expectedPrice, "10");
   assert.equal(mapProduct("bofeel", row({ productName: "이동변기 BFMB20 / 블루" })).optionId, "6348");
   assert.equal(mapProduct("eroum", row({ option: "회색" })).status, "HOLD");
+});
+
+test("이로움 과거 발주 상품은 사이트 상품명·옵션이 정확히 같은 것만 연결한다 (12-28 조회)", () => {
+  for (const [productName, productId, optionId] of [
+    ["미끄럼방지매트리스 DA-006 / 초록", "PRO2022042900001", "초록"],
+    ["미끄럼방지매트리스 SC-2500 / 회색", "PRO2021022500513", "회색"],
+    ["지팡이 BS / 브라운", "PRO2023053100015", "브라운"],
+    ["지팡이 SS / 와인", "PRO2021022500268", "와인"],
+    ["지팡이 NS / 회색", "PRO2023053100016", "회색"],
+    ["성인용보행기 SPORTY / 오렌지", "PRO2026012900001", "오렌지"],
+    ["성인용보행기 Handy", "PRO2026081900001", ""],
+    ["자세변환용구 NSBS-PC5033", "PRO2021082400022", ""],
+    ["안전손잡이 URB-SG001[G]", "PRO2026013000005", ""],
+    ["자세변환용구 MPG-05", "PRO2021022500228", ""],
+    ["자세변환용구 MPG-06", "PRO2021022500229", ""],
+    ["자세변환용구 MPG-07", "PRO2021050100020", ""],
+    ["욕창예방방석 CD-07", "PRO2024073000005", ""],
+  ]) {
+    const mapped = mapProduct("eroum", { productName, quantity: 1 });
+    assert.equal(mapped.status, "READY", productName);
+    assert.equal(mapped.productId, productId, productName);
+    assert.equal(mapped.optionId, optionId, productName);
+  }
+  // 사이트 색상이 하나여도 발주서에 색상이 없으면 기본값을 채우지 않는다.
+  assert.equal(mapProduct("eroum", { productName: "성인용보행기 SPORTY", quantity: 1 }).reason, "색상 미기재: 사람 검수 필요");
+  // 사이트 옵션 표기가 다르거나(회색↔다크그레이), 상품명이 다르거나, 후보가 여럿이거나, 2단 옵션·부품·다른 업체 상품은 연결하지 않는다.
+  assert.equal(mapProduct("eroum", { productName: "지팡이 SS / 회색", quantity: 1 }).reason, "확인된 사이트 옵션 식별자가 없습니다.");
+  for (const productName of ["지팡이 LC / 와인", "성인용보행기 롤레이터 슬림핏(SL-0680) / 블랙", "안전손잡이 URB-SG001[B]",
+    "수동휠체어 NA-101W (440/블랙)", "미끄럼방지양말 위풋 논슬립 돌돌이 양말 양면 / 네이비(S)", "미끄럼방지양말 위풋 자석 덧신 양면(검정,M)",
+    "미끄럼방지양말 YH-202(여성/겨울용)", "욕창예방방석 BLESSON 7", "안전손잡이 LK-ST200", "성인용보행기 Let's Fly / 레드",
+    "성인용보행기 Let's Move / 블랙", "성인용보행기 SLT-10 / 블랙", "성인용보행기 E:CHA(이차) / 실버", "지팡이 BS 부품",
+    "지팡이 SS (사발) 부품", "지팡이 SS 부품", "DA-006 [초록]", "BS / 와인", "지팡이 BS / 검정"]) {
+    assert.equal(mapProduct("eroum", { productName, quantity: 1 }).status, "HOLD", productName);
+  }
+});
+
+test("이로움 연결표는 1단 옵션·고유 상품번호·겹치지 않는 별칭만 담는다", () => {
+  const names = catalog.eroum.flatMap(item => item.names);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(new Set(catalog.eroum.map(item => item.it_id)).size, catalog.eroum.length);
+  for (const item of catalog.eroum) {
+    assert.match(item.it_id, /^PRO\d{13}$/);
+    assert.ok(item.siteName && item.model && item.options.length > 0, item.model);
+    for (const option of item.options) {
+      // 2단 옵션(구분 문자 U+001E)은 옵션 대응을 사람이 확정하기 전까지 넣지 않는다.
+      assert.equal(option.io_id, option.name, item.model);
+      assert.ok(!option.io_id.includes("\u001e"), item.model);
+    }
+    assert.ok(item.options.every(option => option.name) || item.options.length === 1, item.model);
+  }
 });
 
 test("마지막 구분자 뒤 수취인 규칙을 따른다", () => {

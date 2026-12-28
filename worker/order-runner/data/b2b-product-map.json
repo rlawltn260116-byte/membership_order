@@ -7,6 +7,7 @@
         "자세변환용구 DYJ-03"
       ],
       "it_id": "PRO2022102700012",
+      "siteName": "DYJ-03",
       "options": [
         {
           "name": "",
@@ -22,10 +23,208 @@
         "미끄럼방지매트리스 DA-006"
       ],
       "it_id": "PRO2022042900001",
+      "siteName": "DA-006",
       "options": [
         {
           "name": "회색",
           "io_id": "회색"
+        },
+        {
+          "name": "초록",
+          "io_id": "초록"
+        }
+      ]
+    },
+    {
+      "model": "SPORTY",
+      "optionLabel": "색상",
+      "names": [
+        "SPORTY",
+        "성인용보행기 SPORTY"
+      ],
+      "it_id": "PRO2026012900001",
+      "siteName": "SPORTY",
+      "options": [
+        {
+          "name": "오렌지",
+          "io_id": "오렌지"
+        }
+      ]
+    },
+    {
+      "model": "SC-2500",
+      "optionLabel": "색상",
+      "names": [
+        "SC-2500",
+        "미끄럼방지매트리스 SC-2500"
+      ],
+      "it_id": "PRO2021022500513",
+      "siteName": "SC-2500",
+      "options": [
+        {
+          "name": "초록",
+          "io_id": "초록"
+        },
+        {
+          "name": "회색",
+          "io_id": "회색"
+        }
+      ]
+    },
+    {
+      "model": "BS",
+      "optionLabel": "색상",
+      "names": [
+        "지팡이 BS"
+      ],
+      "it_id": "PRO2023053100015",
+      "siteName": "BS",
+      "options": [
+        {
+          "name": "와인",
+          "io_id": "와인"
+        },
+        {
+          "name": "브라운",
+          "io_id": "브라운"
+        }
+      ]
+    },
+    {
+      "model": "Handy",
+      "names": [
+        "성인용보행기 Handy"
+      ],
+      "it_id": "PRO2026081900001",
+      "siteName": "Handy",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "SS",
+      "optionLabel": "색상",
+      "names": [
+        "지팡이 SS"
+      ],
+      "it_id": "PRO2021022500268",
+      "siteName": "SS",
+      "options": [
+        {
+          "name": "와인",
+          "io_id": "와인"
+        }
+      ]
+    },
+    {
+      "model": "NSBS-PC5033",
+      "names": [
+        "NSBS-PC5033",
+        "자세변환용구 NSBS-PC5033"
+      ],
+      "it_id": "PRO2021082400022",
+      "siteName": "NSBS-PC5033",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "URB-SG001",
+      "names": [
+        "URB-SG001[G]",
+        "안전손잡이 URB-SG001[G]"
+      ],
+      "it_id": "PRO2026013000005",
+      "siteName": "URB-SG001[G]",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "MPG-05",
+      "names": [
+        "MPG-05",
+        "자세변환용구 MPG-05"
+      ],
+      "it_id": "PRO2021022500228",
+      "siteName": "MPG-05",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "MPG-06",
+      "names": [
+        "MPG-06",
+        "자세변환용구 MPG-06"
+      ],
+      "it_id": "PRO2021022500229",
+      "siteName": "MPG-06",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "MPG-07",
+      "names": [
+        "MPG-07",
+        "자세변환용구 MPG-07"
+      ],
+      "it_id": "PRO2021050100020",
+      "siteName": "MPG-07",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ]
+    },
+    {
+      "model": "NS",
+      "optionLabel": "색상",
+      "names": [
+        "지팡이 NS"
+      ],
+      "it_id": "PRO2023053100016",
+      "siteName": "NS",
+      "options": [
+        {
+          "name": "와인",
+          "io_id": "와인"
+        },
+        {
+          "name": "회색",
+          "io_id": "회색"
+        }
+      ]
+    },
+    {
+      "model": "CD-07",
+      "names": [
+        "CD-07",
+        "욕창예방방석 CD-07"
+      ],
+      "it_id": "PRO2024073000005",
+      "siteName": "CD-07",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
         }
       ]
     }
