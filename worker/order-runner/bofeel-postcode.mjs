@@ -60,6 +60,20 @@ export function bofeelPostcodeKeyword(address) {
   return [searchName, ...rest, parsed.location, `${parsed.mountain ? '산' : ''}${parsed.main}${parsed.sub ? '-' + parsed.sub : ''}`].join(' ');
 }
 
+// 보필 주소 칸에는 검색된 도로명 주소가 괄호(동·건물명)까지 들어간다. 나머지 주소 맨 앞 괄호에서
+// 그와 똑같은 이름만 뺀다(사용자 승인 12-28). 검색 주소에 없는 이름과 괄호 밖 글자는 지우지 않는다.
+export function withoutRepeatedExtra(roadAddress, detail) {
+  const text = clean(detail);
+  const site = /\(([^()]*)\)$/.exec(clean(roadAddress)), own = /^\(([^()]*)\)(.*)$/.exec(text);
+  if (!site || !own) return text;
+  const key = value => value.replace(/\s+/g, '');
+  const known = new Set(site[1].split(',').map(key).filter(Boolean));
+  const names = own[1].split(',').map(clean).filter(Boolean);
+  const left = names.filter(name => !known.has(key(name)));
+  if (left.length === names.length) return text;
+  return clean(`${left.length ? `(${left.join(', ')})` : ''}${own[2]}`).replace(/^[, ]+/, '');
+}
+
 export function resolveBofeelPostcode(address, response) {
   const source = splitAddress(address, 'road') || splitAddress(address, 'ground');
   if (!source) return hold('발주서의 시·군·구와 도로명·건물번호 또는 동·리·지번을 확정할 수 없습니다.');

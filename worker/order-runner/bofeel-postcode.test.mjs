@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { resolveBofeelPostcode, bofeelPostcodeKeyword } from './bofeel-postcode.mjs';
+import { resolveBofeelPostcode, bofeelPostcodeKeyword, withoutRepeatedExtra } from './bofeel-postcode.mjs';
 import { planOrders, submissionProblem } from './b2b-orders.mjs';
 import { prepareHttpJob } from './b2b-queue.mjs';
 import { submissionContent } from './order-approval.mjs';
@@ -167,4 +167,27 @@ test('같은 건물이 건물명만 달리 여러 번 나오면 도로명·건�
   }
   assert.equal(resolveBofeelPostcode(lot, response(item(), item())).decision, 'USE');
   assert.doesNotMatch(resolveBofeelPostcode(lot, response(item(''))).reason, /2건 이상/);
+});
+
+test('나머지 주소 맨 앞 괄호에서 검색 주소에 이미 있는 이름만 뺀다', () => {
+  const road = '서울특별시 모의구 가상로 100-2(모의동, 모의마을4단지아파트)';
+  for (const [detail, expected] of [
+    ['(모의동, 모의마을4단지아파트) 101동102호', '101동102호'],
+    ['(모의동) 1층', '1층'], ['(모의동) , 2층', '2층'], ['(모의동)1층, 뒷편 주차장', '1층, 뒷편 주차장'],
+    ['(모의동, 모의하우스) 511호', '(모의하우스) 511호'], ['( 모의동 ,모의마을4단지 아파트 ) 3층', '3층'],
+    ['(모의동)', ''], ['(모의식품옆)', '(모의식품옆)'], ['(모의동 상가) 1층', '(모의동 상가) 1층'],
+    ['(모의1동) 1층', '(모의1동) 1층'], ['1층 (모의동)', '1층 (모의동)'],
+    ['모의빌라 401호 모의동 모의빌라 401호', '모의빌라 401호 모의동 모의빌라 401호'], ['(모의동 1층', '(모의동 1층'], ['', ''],
+  ]) assert.equal(withoutRepeatedExtra(road, detail), expected, detail);
+  assert.equal(withoutRepeatedExtra('서울특별시 모의구 가상로 100-2', '(모의동) 1층'), '(모의동) 1층');
+});
+
+test('중복 이름을 빼도 필수 나머지 주소와 중복 방지 키는 그대로다', () => {
+  const found = response(item('서울특별시 모의구 가상로 100-2(모의동)'));
+  const [row] = planOrders(input('서울특별시 모의구 가상로 100-2(모의동) 1층', found)).rows;
+  assert.deepEqual([row.status, row.recipient.address, row.recipient.detail], ['READY', '서울특별시 모의구 가상로 100-2(모의동)', '1층']);
+  // 규칙을 바꾸기 전 코드(8d6388b)가 만든 값. 달라지면 이미 주문한 발주서가 다시 주문될 수 있다.
+  assert.equal(row.sourceKey, 'cf44806eb2b2ce48a2126f4815a3c301bc8f039d3881fdd8ad672149aefcdb23');
+  const [empty] = planOrders(input('서울특별시 모의구 가상로 100-2(모의동)', found)).rows;
+  assert.deepEqual([empty.status, empty.recipient.detail], ['READY', '-']);
 });

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { submissionContent, approvalTimeStatus, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
-import { resolveBofeelPostcode } from "./bofeel-postcode.mjs";
+import { resolveBofeelPostcode, withoutRepeatedExtra } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
 const norm = (v) => String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
@@ -122,7 +122,9 @@ export function normalizeRow(row, job, index) {
     }
   }
   // 보필 주문서는 나머지 주소가 필수다(12-15 사이트 거절 "필수항목: 나머지 주소"). 전체 주소는 그대로 두고 빈 칸만 "-"로 채운다.
-  if (vendor === "bofeel" && !detail) detail = "-";
+  // 중복 방지 키는 줄이기 전 값으로 만들어 이미 주문한 발주서를 다시 올려도 같은 행으로 알아본다.
+  const keyDetail = vendor === "bofeel" && !detail ? "-" : detail;
+  if (vendor === "bofeel") detail = withoutRepeatedExtra(address, detail) || "-";
   const lineNo = row.lineNo ?? index + 1;
   const sourceLineNo = row.centerQueueId ? row.sourceLineNo : lineNo;
   const quantity = String(row.quantity ?? row["주문수량"] ?? "").trim();
@@ -150,7 +152,7 @@ export function normalizeRow(row, job, index) {
   if (!file || !/^20\d{6}$/.test(date)) reason ||= "중복 방지에 필요한 원본 파일명·날짜가 없습니다.";
   // 주문번호는 참고값이다. 수정본 접미어를 제거한 파일 계열과 원본 행 내용을 메모리에서 해시한다.
   const sourceKey = createHash("sha256").update(JSON.stringify(["source-row-v2", vendor, file, date, sourceLineNo,
-    name, address, detail, phone, mapped.model ?? norm(row.productName ?? row["품명"]), mapped.optionId ?? norm(row.option), Number(quantity)])).digest("hex");
+    name, address, keyDetail, phone, mapped.model ?? norm(row.productName ?? row["품명"]), mapped.optionId ?? norm(row.option), Number(quantity)])).digest("hex");
   const destinationSourceKey = createHash("sha256").update(JSON.stringify([vendor, name, originalAddress, norm(row.addressDetail), phone])).digest("hex");
   return { lineNo, sourceSheet: row.sourceSheet, ...(row.centerQueueId ? { centerQueueId: row.centerQueueId, sourceLineNo, sourceFile: row.sourceFile, sourceDate: row.sourceDate, selectedSheet: row.selectedSheet, sourceWorkbook: row.sourceWorkbook } : {}), vendor, orderId, quantity: Number(quantity), expectedPrice: row.expectedPrice ?? "", recipient, sourceKey, destinationSourceKey, mapping: mapped, postcodeDecision,
     ...classification, ...center, recipientSource: row.recipientSource || analysis?.recipientSource || (row.recipientName ? "기존 수취인" : center.recipientSource),
