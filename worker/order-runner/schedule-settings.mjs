@@ -55,6 +55,15 @@ export function changeSchedule(current, expectedVersion, entries, actor, at, sum
     const fields = [...new Set([...Object.keys(old), ...Object.keys(entry)])].filter(key => !same(entry[key], old[key]));
     return fields.length ? [`${entry.displayName}: ${fields.map(key => labels[key] || '기타').join(', ')}`] : [];
   });
+  // 화면에 함께 보이는 같은 마감 회차의 상대 순서만 비교한다.
+  // 추가·삭제·시각 수정과 숨긴 회차의 배열 위치는 순서 변경이 아니다.
+  for (const deadline of new Set(next.filter(entry => !entry.hidden).map(entry => entry.orderDeadline || ''))) {
+    const peers = before.entries.filter(old => !old.hidden && (old.orderDeadline || '') === deadline && next.some(entry => entry.id === old.id && !entry.hidden && (entry.orderDeadline || '') === deadline));
+    const ids = new Set(peers.map(entry => entry.id));
+    const ordered = next.filter(entry => ids.has(entry.id));
+    const moved = ordered.filter((entry, index) => entry.id !== peers[index].id);
+    if (moved.length) changed.push(`순서 변경: ${moved.map(entry => entry.displayName).join(', ')}`);
+  }
   if (!changed.length) throw new Error('바뀐 내용이 없어 저장하지 않았습니다.');
   return { version: before.version + 1, entries: next, history: [...(before.history || []), { at, by: actor, summary, changed }].slice(-50) };
 }

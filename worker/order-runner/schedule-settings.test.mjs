@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultSchedule, readSchedule, validateEntries, changeSchedule, mergeMenuOrder } from './schedule-settings.mjs';
-import { applySchedule, deliverySchedule, nextPreparation, reservationProblem, setScheduleFailure } from './schedule.mjs';
+import { applySchedule, deliverySchedule, orderChannelGroups, nextPreparation, reservationProblem, setScheduleFailure } from './schedule.mjs';
 import { boardEntries, entryForJob, vendorBoard, vendorAction } from './vendor-board.mjs';
 import { itemRound, itemRounds } from './item-rounds.mjs';
 import { centerDeadline } from './center-queue.mjs';
@@ -72,6 +72,46 @@ function stored(value) {
   const rows = Object.keys(value).sort().map(key => [key, stored(value[key])]).filter(([, item]) => item !== undefined);
   return rows.length ? Object.fromEntries(rows) : undefined;
 }
+test('같은 마감과 미정 회차의 순서를 한 버전으로 저장하고 모든 표시와 Firebase 왕복에 유지한다', () => {
+  const at = '2026-12-28T00:00:00Z';
+  const row = (id, deadline = '10:00') => ({ id, vendor: `가상${id}`, appChannel: `가상${id}`, displayName: `가상${id}`, method: '이메일', orderDeadline: deadline, receiptDeadline: deadline });
+  const initial = stored({version:1, entries:[row('a'), row('b'), row('c', '11:00'), row('d', null), row('e', null), {...row('hidden'), hidden:true}], history:[]});
+  const change = (current, entries) => stored(changeSchedule(current, current.version, entries, 'mock', at, '수정'));
+  const ids = entries => entries.map(entry => entry.id);
+  try {
+    const [a,b,c,d,e,h] = initial.entries;
+    const reordered = change(initial, [b,a,c,e,d,h]);
+    assert.equal(reordered.version, 2);
+    assert.equal(reordered.history.length, 1);
+    assert.deepEqual(reordered.history.at(-1).changed, ['순서 변경: 가상b, 가상a', '순서 변경: 가상e, 가상d']);
+    applySchedule(readSchedule(reordered));
+    assert.deepEqual(ids(deliverySchedule), ['b','a','c','e','d']);
+    assert.deepEqual(boardEntries.map(entry => entry.key), ['b','a','c','e','d']);
+    assert.deepEqual(vendorBoard([], new Date(at)).map(entry => entry.key), ['b','a','c','e','d']);
+    assert.deepEqual(orderChannelGroups.find(group => group.title === '메일 주문').items, ['가상b','가상a','가상c','가상e','가상d']);
+    assert.throws(() => change(reordered, reordered.entries), /바뀐 내용이 없/);
+    assert.throws(() => change(reordered, [c,b,h,a,e,d]), /바뀐 내용이 없/);
+    assert.throws(() => changeSchedule(reordered, 1, initial.entries, 'mock', at, '순서 변경'), /다시 불러/);
+    const edited = change(reordered, reordered.entries.map(entry => entry.id === 'c' ? {...entry, orderDeadline:'10:00', receiptDeadline:'10:00'} : entry));
+    assert.deepEqual(edited.history.at(-1).changed, ['가상c: 발주마감, 접수마감']);
+    assert.deepEqual(ids(edited.entries), ['b','a','c','e','d','hidden']);
+    const hidden = change(edited, edited.entries.map(entry => entry.id === 'b' ? {...entry, hidden:true} : entry));
+    const restored = change(hidden, hidden.entries.map(entry => entry.id === 'b' ? {...entry, hidden:false} : entry));
+    assert.deepEqual(ids(restored.entries), ids(edited.entries));
+    assert.deepEqual(restored.history.at(-1).changed, ['가상b: 삭제 상태']);
+  } finally { applySchedule(null); }
+});
+
+test('기본값 되돌리기는 기본 회차 순서도 복원하고 추가 회차는 숨김 보관한다', () => {
+  const entries = defaultSchedule(), at = '2026-12-28T00:00:00Z';
+  const first = entries.findIndex((row, index) => entries[index + 1]?.orderDeadline === row.orderDeadline);
+  [entries[first], entries[first + 1]] = [entries[first + 1], entries[first]];
+  const saved = stored(changeSchedule(null, 0, entries, 'mock', at, '순서 변경'));
+  const reset = stored(changeSchedule(saved, 1, defaultSchedule(), 'mock', at, '기본 시간표로 되돌림'));
+  assert.deepEqual(reset.entries.map(row => row.id), defaultSchedule().map(row => row.id));
+  assert.match(reset.history.at(-1).changed.join(), /순서 변경/);
+  assert.throws(() => changeSchedule(reset, 2, defaultSchedule(), 'mock', at, '기본값'), /바뀐 내용이 없/);
+});
 test('Firebase를 거치며 빈 값이 사라져도 시간표를 계속 읽고 고칠 수 있다',()=>{
   const at='2026-12-28T00:00:00Z', change=(current,entries,summary='수정')=>stored(changeSchedule(current,current?.version??0,entries,'mock-user',at,summary));
   // 마감 미정 추가 → 그대로 저장 거부 → 삭제 → 복원 → 기본값으로 되돌리기
