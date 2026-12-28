@@ -21,11 +21,14 @@ const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, rea
   ...(value.addressMode !== undefined ? { addressMode: value.addressMode } : {}),
   // 결제금액·배송비는 숫자만 남긴다. 1단계 값은 승인 증명에, 2단계 값은 승인 금액 대조에 쓴다.
   ...(approvedAmount(value) ? approvedAmount(value) : {}),
+  ...Object.fromEntries(['installationCharge','remoteAreaCharge'].filter(k => Number.isSafeInteger(value[k]) && value[k] >= 0).map(k => [k,value[k]])),
   submissionReady: value.submissionReady === true });
 
 export async function runQueueVendor(vendor, groups, { env = process.env, spawn = nodeSpawn, onPrepared, submitMode = false, timeoutMs = 180_000 } = {}) {
   if (env.LOCAL_LOGIN_BLOCKED === 'true') return { details: [], reason: '로그인 확인이 필요하여 자동 주문을 멈췄습니다.' };
-  if (vendor !== "bofeel" || (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체입니다." };
+  if ((!['bofeel', 'eroum'].includes(vendor)) ||
+      (vendor === 'eroum' && (submitMode || env.ENABLE_EROUM_HTTP_PREPARE !== 'true')) ||
+      (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체이거나 이로움 준비 기능이 꺼져 있습니다." };
   if (env.ENABLE_B2B_HTTP_CART !== "true") return { details: [], reason: "HTTP 준비 기능이 꺼져 있습니다." };
   if (!CREDENTIAL_SECRETS[vendor]?.every((key) => env[key])) return { details: [], reason: "업체 로그인 설정이 없습니다." };
   return await new Promise((resolve) => {
@@ -48,6 +51,7 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
     };
     try {
       const childEnv = childEnvironment(vendor, env);
+      if (vendor === 'eroum') childEnv.ENABLE_EROUM_HTTP_PREPARE = env.ENABLE_EROUM_HTTP_PREPARE;
       // 제출 모드에서만 부모의 정확한 설정을 전달하며 Python도 업체를 다시 검사한다.
       if (submitMode && env.ENABLE_B2B_HTTP_SUBMIT === "true") {
         childEnv.ENABLE_B2B_HTTP_SUBMIT = env.ENABLE_B2B_HTTP_SUBMIT;
@@ -82,11 +86,13 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
           const expected = groups.flatMap((g) => g.rows).map((r) => r.lineNo);
           const details = Array.isArray(event.details) ? event.details : [];
           const valid = details.length === expected.length && details.every((d) => expected.includes(d.lineNo) && ["READY", "HOLD", "FAILED"].includes(d.status) && typeof d.reason === "string") && new Set(details.map((d) => d.lineNo)).size === details.length;
-          prepared = { details: valid ? details.map(safeDetail) : [], submissionReady: valid && details.every((d) => d.status === "READY") && event.cartVerified === true && event.submissionReady === true,
+          prepared = { details: valid ? details.map(d => safeDetail(vendor === 'eroum' ? { ...d, submissionReady: false } : d)) : [],
+            preparationReady: valid && details.every(d => d.status === 'READY') && event.cartVerified === true && event.preparationReady === true,
+            submissionReady: vendor === 'bofeel' && valid && details.every((d) => d.status === "READY") && event.cartVerified === true && event.submissionReady === true,
             sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: typeof event.reason === "string" ? event.reason : "HTTP 준비를 완료하지 못했습니다." };
           if (Array.isArray(event.sourceKeys)) prepared.sourceKeys = event.sourceKeys;
           handling = (async () => {
-            if (onPrepared) {
+            if (onPrepared && vendor === 'bofeel') {
               prepared.submission = await onPrepared(prepared, async () => await new Promise((done) => {
                 submitted = done;
                 commandSent = true;
@@ -152,9 +158,10 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
   for (const vendor of ["eroum", "bofeel"]) {
     const groups = plan.groups.filter((g) => g.vendor === vendor);
     if (!groups.length) continue;
-    if (vendor !== "bofeel") {
+    if (vendor === 'eroum') canSubmit = false;
+    if (vendor !== "bofeel" && (job.executionMode !== 'PREPARE' || env.ENABLE_EROUM_HTTP_PREPARE !== 'true')) {
       canSubmit = false;
-      details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움은 기존 Playwright 경로에서 처리해야 합니다." }))));
+      details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움 HTTP 준비 기능이 꺼져 있습니다. 기존 Playwright 경로 또는 준비 설정을 확인하세요." }))));
       continue;
     }
     // 전체 작업 승인은 유지하고, 제출 프로세스는 배송지마다 순서대로 끝낸다.

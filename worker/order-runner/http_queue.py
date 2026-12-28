@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 import os
+import posixpath
 from pathlib import Path
 import sys
 import time
@@ -33,14 +34,51 @@ def check_mapping(vendor, row):
 
 
 class QueueSession(PreparationSession):
-    def __init__(self, vendor):
+    def __init__(self, vendor, *, trial_cart=False):
         super().__init__(vendor)
         self.catalog_count = 0
         self.catalog_time = 0
         self.option_cache = {}
+        if vendor == 'eroum':
+            original_open = self.opener.open
+            self.request_time = None
+            allowed = {('GET', path) for path in ('/bbs/login.php', '/', '/shop/cart.php',
+                       '/shop/simple_order.php', '/shop/orderinquiry.php', '/js/remote_area_quote.js')}
+            allowed |= {('POST', path) for path in ('/bbs/login_check.php', '/shop/ajax.get_item.php',
+                        '/shop/ajax.od_send_cost.php', '/shop/ajax.installation_cost.php', '/shop/ordersendcost_new.php',
+                        '/shop/ajax.remote_area_quote.php')}
+            # 고정 시험 상품의 장바구니 조작은 시험 실행기가 명시했을 때만 허용한다.
+            # CartSession은 여기서도 상품·선택 행·mode를 별도로 검사한다.
+            if trial_cart:
+                allowed |= {('GET', '/shop/item.php'), ('POST', '/shop/itemcart.php'), ('POST', '/shop/cartupdate.php')}
+            def paced_open(request, *args, **kwargs):
+                target = urllib.parse.urlsplit(request.full_url)
+                path = posixpath.normpath(urllib.parse.unquote(target.path))
+                if (target.scheme != 'https' or target.netloc != urllib.parse.urlsplit(self.origin).netloc or
+                        target.fragment or path != target.path or (request.get_method(), path) not in allowed):
+                    raise LoginError('이로움 준비 경로·메서드 허용 목록 불일치')
+                if self.request_time is not None:
+                    time.sleep(max(0, 1 - (time.monotonic() - self.request_time)))
+                self.request_time = time.monotonic()
+                return original_open(request, *args, **kwargs)
+            self.opener.open = paced_open
 
     def read_amount(self, path, fields):
         return quote_request(self, path, fields)
+
+    def read_remote_script(self):
+        if not self.authenticated or self.vendor != 'eroum':
+            raise LoginError('도서산간 계산 소스 인증 미확인')
+        if not hasattr(self, 'remote_script'):
+            import urllib.request
+            from http_amounts import REMOTE_SCRIPT_PATH
+            request = urllib.request.Request(self.origin + REMOTE_SCRIPT_PATH)
+            with self.opener.open(request, timeout=30) as response:
+                self.trace.append({'method': 'GET', 'path': '/js/remote_area_quote.js', 'status': response.code})
+                if response.code != 200:
+                    raise LoginError('도서산간 계산 소스 조회 실패')
+                self.remote_script = response.read().decode('utf-8')
+        return self.remote_script
 
     def bofeel_option(self, product_id, selected, mileage):
         from http_login_draft import check_stop_signal
@@ -114,6 +152,7 @@ class QueueSession(PreparationSession):
         except urllib.error.HTTPError as exc:
             response = exc
         with response:
+            self.trace.append({'method': 'POST', 'path': '/shop/ajax.get_item.php', 'status': response.code})
             if response.code != 200:
                 raise LoginError('상품 조회 실패: 재시도 없음')
             raw = response.read()
@@ -125,6 +164,15 @@ class QueueSession(PreparationSession):
 
 
 def prepare_eroum_group(session, group, source, objects):
+    rows = group['rows']
+    if not rows or len(rows) > 30 or group.get('addressMode') != 'new':
+        raise LoginError('신규 배송지·승인 행 개수 미확인')
+    address = {k:v for k,v in rows[0]['recipient'].items() if k != 'memo'}
+    if any({k:v for k,v in row['recipient'].items() if k != 'memo'} != address for row in rows):
+        raise LoginError('배송지 묶음에 다른 수령인·주소 포함')
+    pairs = [(r['mapping']['productId'], r['mapping']['optionId']) for r in rows]
+    if len(set(pairs)) != len(pairs):
+        raise LoginError('중복 상품·옵션 행은 합산 확인 전 보류')
     form = Document(source).form('simple_order')
     defaults = serialize(form)
     if any(k in {'it_id[]', 'io_id[]', 'ct_qty[]', 'prodMemo[]'} for k, _ in defaults):
@@ -144,7 +192,7 @@ def prepare_eroum_group(session, group, source, objects):
         check_mapping('eroum', row)
         obj = objects[row['mapping']['productId']]
         product_fields += eroum_product_fields(source, obj, product_id=row['mapping']['productId'],
-            quantity=row['quantity'], memo=row['recipient']['memo'])
+            quantity=row['quantity'], memo=row['recipient']['memo'], option_id=row['mapping']['optionId'])
     recipient = group['rows'][0]['recipient'].copy()
     # 행별 비고는 prodMemo[]에 그대로 넣는다. 다른 비고를 합성해 배송 메모에 넣지 않는다.
     if any(row['recipient']['memo'] != recipient['memo'] for row in group['rows']):
@@ -169,8 +217,9 @@ def prepare_eroum_group(session, group, source, objects):
         verify_eroum(session, draft, group, source, objects)
     except StopSignalError:
         raise
-    except LoginError:
+    except LoginError as error:
         draft.report['validation_hold'] = True
+        draft.report['validation_reason'] = safe_failure(error, 'EROUM_AMOUNTS')
     return draft
 
 
@@ -271,8 +320,16 @@ def prepare_bofeel_group(session, group, *, retain_for_submit=False):
             cleanup_bofeel(session)
 
 
-def draft_amounts(draft):
+def draft_amounts(draft, vendor='bofeel'):
     """주문서 초안의 결제금액·배송비. 값이 정확히 하나씩이고 숫자일 때만 돌려준다."""
+    if vendor == 'eroum':
+        if isinstance(draft.report.get('amounts'), dict):
+            return draft.report['amounts'].copy()
+        amounts = [values(draft.fields, key) for key in ('od_price', 'od_send_cost', 'od_installation_cost', 'od_send_cost2')]
+        if any(len(v) != 1 or not re.fullmatch(r'\d{1,15}', v[0]) for v in amounts):
+            return None
+        product, delivery, installation, extra = (int(v[0]) for v in amounts)
+        return {'settlePrice': product + delivery + installation + extra, 'deliveryCharge': delivery + extra}
     settle, delivery = values(draft.fields, 'settlePrice'), values(draft.fields, 'totalDeliveryCharge')
     if len(settle) != 1 or len(delivery) != 1 or not re.fullmatch(r'\d{1,15}', settle[0]) or not re.fullmatch(r'\d{1,15}', delivery[0]):
         return None
@@ -362,6 +419,11 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
     if env.get('ENABLE_B2B_HTTP_CART') != 'true':
         emit({'event': 'prepared', 'details': [], 'reason': 'HTTP 준비 기능이 꺼져 있습니다.', 'submissionReady': False})
         return
+    if vendor == 'eroum' and env.get('ENABLE_EROUM_HTTP_PREPARE') != 'true':
+        emit({'event': 'prepared', 'submissionReady': False, 'reason': '이로움 HTTP 준비 기능이 꺼져 있습니다.',
+              'details': [{'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor,
+                           'reason': '이로움 HTTP 준비 기능이 꺼져 있습니다.'} for group in groups for row in group['rows']]})
+        return
     prefix = 'EROUM' if vendor == 'eroum' else 'BOFEEL'
     username, password = env.get(prefix + '_LOGIN_ID'), env.get(prefix + '_LOGIN_PASSWORD')
     if not username or not password:
@@ -392,19 +454,23 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
         details = []
         interrupted = False
         for index, group in enumerate(groups):
+            current_amounts = current_reason = None
             try:
                 draft = (prepare_eroum_group(session, group, source, objects) if vendor == 'eroum'
                          else prepare_bofeel_group(session, group, retain_for_submit=execution_mode == 'SUBMIT' and len(groups) == 1))
                 drafts.append(draft)
+                current_amounts = draft_amounts(draft, vendor) if draft.report.get('totals_match') is True else None
+                # 이로움 금액 보류 사유(고정 문구)를 화면에 그대로 보여 준다. 예: 추가 도서산간비 사람 확인.
+                current_reason = draft.report.get('validation_reason') if vendor == 'eroum' else None
                 if draft.report.get('submission_ready') is not True:
                     raise LoginError('금액·결제·동의 검증 보류')
-                amounts = draft_amounts(draft) if vendor == 'bofeel' else None
+                amounts = draft_amounts(draft, vendor)
                 if execution_mode == 'SUBMIT':
                     check_approved_amount(draft, group.get('approvedAmount'))
                 for row in group['rows']:
                     details.append({'lineNo': row['lineNo'], 'status': 'READY', 'productId': row['mapping']['productId'],
                         'quantity': row['quantity'], 'vendor': vendor, 'orderGroup': index + 1,
-                        'addressMode': group['addressMode'], 'submissionReady': True, **(amounts or {}),
+                        'addressMode': group['addressMode'], 'submissionReady': vendor == 'bofeel', **(amounts or {}),
                         'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.' +
                                   (f" 결제금액 {one(draft.fields, 'settlePrice')}원, 배송비 {one(draft.fields, 'totalDeliveryCharge')}원."
                                    if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else '')})
@@ -418,15 +484,18 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                     for row in pending['rows']:
                         details.append({'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor,
                                         'orderGroup': pending_index + 1,
-                                        'reason': (safe_failure(error, 'PREPARE_GROUP') if pending_index == index else
+                                        **(current_amounts if pending_index == index and current_amounts else {}),
+                                        'reason': ((current_reason if isinstance(current_reason, str) and current_reason
+                                                    else safe_failure(error, 'PREPARE_GROUP')) if pending_index == index else
                                                    '앞 묶음 실패로 준비하지 않음. 장바구니 확인 후 다시 준비해야 합니다.')})
                 break
         if vendor == 'eroum' and not interrupted:
             session.get_cart().require_empty()
-        submission_ready = (not interrupted and len(groups) == len(drafts) and
-                            (vendor == 'bofeel' or len(groups) == len(groups[0]['rows']) == 1) and
+        preparation_ready = (not interrupted and len(groups) == len(drafts) and
                             all(d.report.get('submission_ready') is True for d in drafts))
+        submission_ready = preparation_ready and vendor == 'bofeel'
         emit({'event': 'prepared', 'details': details, 'submissionReady': submission_ready,
+              'preparationReady': preparation_ready,
               'loginStop': stop_requested, 'loginStopReason': 'stop_signal' if stop_requested else 'uncertain',
               'sourceKey': groups[0]['rows'][0]['sourceKey'] if len(groups) == 1 and len(groups[0]['rows']) == 1 else '',
               'sourceKeys': [r['sourceKey'] for r in groups[0]['rows']] if len(groups) == 1 else [],

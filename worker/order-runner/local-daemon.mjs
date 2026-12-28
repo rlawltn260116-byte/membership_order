@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { updateJobWithCenters } from './center-queue.mjs';
 import { defaultEnvFile, loadEnvironmentDetailed, SecretVaultError } from './secret-vault.mjs';
 import { createLoginGuard } from './login-guard.mjs';
+import { eroumPreparationJob } from './b2b-orders.mjs';
 import { applyRecipientRetention, isRecipientPurged, retentionSummary, RECIPIENT_RETENTION_LIMIT } from './recipient-retention.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,8 +20,9 @@ export function eligible(id, job, env, now = Date.now()) {
   const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const bofeel = value => ['보필', 'bofeel'].includes(norm(value));
   if (!/^[-0-9A-Za-z_]{1,64}$/.test(id) || !job || isRecipientPurged(job) || job.orderKind === 'UNASSIGNED_PARTS' || !['QUEUED', 'SUBMIT_QUEUED'].includes(job.status)) return false;
-  if ((norm(job.sourceSystem) && !bofeel(job.sourceSystem)) || !Array.isArray(job.rows) || !job.rows.length ||
-      !job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && bofeel(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem))) return false;
+  const bofeelJob = (!norm(job.sourceSystem) || bofeel(job.sourceSystem)) && Array.isArray(job.rows) && job.rows.length > 0 &&
+    job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && bofeel(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem));
+  if (!bofeelJob && !eroumPreparationJob(job, env)) return false;
   if (!job.scheduledPreparation) return true;
   const time = Date.parse(job.scheduledPreparation.runAt);
   return env.ENABLE_ORDER_PREPARATION_SCHEDULING === 'true' && (job.status === 'SUBMIT_QUEUED' || !Number.isFinite(time) || time <= now);

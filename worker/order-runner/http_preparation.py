@@ -85,10 +85,33 @@ def product_object(data):
     return None
 
 
-def eroum_product_fields(source, obj, *, product_id=None, quantity=1, memo=''):
-    """저장된 select_item의 기본 옵션 1개 분기만 재현한다. 단가·필드는 메모리에만 둔다."""
-    if obj.get('it_id') != (product_id or PRODUCTS['eroum'][0]) or obj.get('options') != []:
+def eroum_option(obj, option_id=''):
+    """승인한 옵션 ID 하나만 선택한다. 품절·예약·추가옵션은 보류한다."""
+    options = obj.get('options')
+    if not isinstance(options, list) or any(not isinstance(o, dict) for o in options):
+        raise LoginError('상품 옵션 구조 미확인')
+    if not options:
+        if option_id:
+            raise LoginError('기본 상품의 옵션 불일치')
+        return None
+    matches = [o for o in options if o.get('io_id') == option_id]
+    if not option_id or len(matches) != 1:
+        raise LoginError('승인 옵션 ID 미확인 또는 중복')
+    selected = matches[0]
+    if str(selected.get('io_sold_out')) != '0':
+        raise LoginError('옵션 품절·예약 또는 구매 가능 상태 미확인')
+    for key in ('io_price', 'io_send_cost_type', 'io_send_cost', 'io_send_cost_free'):
+        value = selected.get(key)
+        if isinstance(value, bool) or not re.fullmatch(r'\d+', str(value)):
+            raise LoginError('옵션 가격·배송비 형식 미확인')
+    return selected
+
+
+def eroum_product_fields(source, obj, *, product_id=None, quantity=1, memo='', option_id=''):
+    """저장된 select_item의 일반 상품·선택 옵션 분기를 메모리에서 재현한다."""
+    if obj.get('it_id') != (product_id or PRODUCTS['eroum'][0]):
         raise LoginError('승인 상품·기본 옵션 미확인')
+    eroum_option(obj, option_id)
     if obj.get('stock_status') not in ('normal', 'available'):
         raise LoginError('품절 또는 구매 가능 상태 미확인')
     if str(obj.get('it_buy_inc_qty')) != '1':
@@ -134,7 +157,7 @@ def eroum_product_fields(source, obj, *, product_id=None, quantity=1, memo=''):
                **{k: obj.get(k) or '' for k in ('ca_id', 'ca_id2', 'ca_id3')}}
     fields = [(key + '[]', js_string(derived[key] if key in derived else obj[key])
                if key in derived or key in obj else 'undefined') for key in keys]
-    fields += [('io_id[]', ''), ('prodMemo[]', memo), ('ct_qty[]', str(quantity)), ('ct_price[]', str(int(str(obj['it_price']))))]
+    fields += [('io_id[]', option_id), ('prodMemo[]', memo), ('ct_qty[]', str(quantity)), ('ct_price[]', str(int(str(obj['it_price']))))]
     return fields
 
 

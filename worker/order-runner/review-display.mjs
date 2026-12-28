@@ -33,11 +33,20 @@ export function reviewGroups(details = [], rows = []) {
       const numeric = approvedAmount(detail);
       const text = textAmounts(detail);
       if (!numeric) return text;
-      const value = { total: numeric.settlePrice, fee: numeric.deliveryCharge };
+      const value = { total: numeric.settlePrice, fee: numeric.deliveryCharge,
+        ...(Number.isSafeInteger(detail.installationCharge) && detail.installationCharge >= 0 ? { installation:detail.installationCharge } : {}),
+        ...(Number.isSafeInteger(detail.remoteAreaCharge) && detail.remoteAreaCharge >= 0 ? { remoteArea:detail.remoteAreaCharge } : {}) };
       return [value, ...text];
     });
-    const unique = new Map(amounts.map(amount => [`${amount.total}:${amount.fee}`, amount]));
-    return { ...group, status, amountConflict: unique.size > 1, amounts: unique.size === 1 ? [...unique.values()][0] : null };
+    const unique = new Map();
+    for (const amount of amounts) {
+      const key = `${amount.total}:${amount.fee}`;
+      unique.set(key, { ...unique.get(key), ...amount });
+    }
+    const extras = group.entries.map(({detail}) => [detail.installationCharge,detail.remoteAreaCharge]);
+    const extraConflict = extras.some(pair => pair.some((v,index) => v !== undefined &&
+      (!Number.isSafeInteger(v) || v < 0 || extras.some(other => other[index] !== undefined && other[index] !== v))));
+    return { ...group, status, amountConflict: unique.size > 1 || extraConflict, amounts: unique.size === 1 ? [...unique.values()][0] : null };
   });
 }
 

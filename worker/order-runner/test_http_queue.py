@@ -193,7 +193,10 @@ class QueueTests(unittest.TestCase):
 
     def test_dynamic_rows_preserve_unit_price_quantities_and_only_source_memos(self):
         rows = [row(quantity=2, memo='문 앞'), row(line=2, quantity=3, memo='직접 전달')]
-        draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=rows), eroum_source(), {'PRO2022102700012': product()})
+        rows[1]['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색')
+        option = dict(io_id='회색', io_price='0', io_sold_out='0', io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0')
+        objects = {'PRO2022102700012': product(), 'PRO2022042900001': dict(product(), it_id='PRO2022042900001', options=[option])}
+        draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=rows), eroum_source(), objects)
         self.assertEqual(values(draft.fields, 'ct_qty[]'), ['2', '3'])
         self.assertEqual(values(draft.fields, 'ct_price[]'), ['10', '10'])
         self.assertEqual(values(draft.fields, 'prodMemo[]'), ['문 앞', '직접 전달'])
@@ -243,7 +246,7 @@ class QueueTests(unittest.TestCase):
         def verified(session, draft, *args):
             draft.report['submission_ready'] = True
         with patch('sys.stdout', new=out), patch('http_queue.verify_eroum', side_effect=verified):
-            run('eroum', [group(), group(rows=[row(line=2)])], {'ENABLE_B2B_HTTP_CART': 'true', 'EROUM_LOGIN_ID': 'mock-user', 'EROUM_LOGIN_PASSWORD': 'mock-password'}, session_factory=lambda vendor: session)
+            run('eroum', [group(), group(rows=[row(line=2)])], {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock-user', 'EROUM_LOGIN_PASSWORD': 'mock-password'}, session_factory=lambda vendor: session)
         session.login.assert_called_once()
         session.catalog_object.assert_called_once()
         session.clear.assert_called_once()
@@ -261,7 +264,7 @@ class QueueTests(unittest.TestCase):
         session.catalog_object.return_value = product()
         value = OrderDraft([], {'submission_ready': True})
         value.expected_fields = []
-        env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_B2B_HTTP_SUBMIT': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'ENABLE_B2B_HTTP_SUBMIT': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
         with patch('http_queue.prepare_eroum_group', return_value=value), patch('sys.stdout', new=io.StringIO()), patch('sys.stdin') as stdin:
             run('eroum', [group()], env, session_factory=lambda vendor: session, execution_mode='PREPARE')
         stdin.readline.assert_not_called()

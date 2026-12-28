@@ -23,6 +23,7 @@ import * as jobSelectionModule from '../worker/order-runner/job-selection.mjs';
 import * as reviewDisplayModule from '../worker/order-runner/review-display.mjs';
 import * as centerQueueModule from '../worker/order-runner/center-queue.mjs';
 import * as recipientRetentionModule from '../worker/order-runner/recipient-retention.mjs';
+import { autoPreparationChannels } from '../worker/order-runner/auto-preparation.mjs';
 import supplierData from '../worker/order-runner/data/supplier-map.json' with { type: 'json' };
 import { splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH } from '../worker/order-runner/b2b-destination.mjs';
 import { submissionContent, approvalAmountProblem } from '../worker/order-runner/order-approval.mjs';
@@ -31,7 +32,7 @@ import { prepareHttpJob, runQueueVendor } from '../worker/order-runner/b2b-queue
 import { workerHarness } from './helpers/order-worker-harness.mjs';
 import { dispatcherHarness } from './helpers/order-dispatcher-harness.mjs';
 
-async function screen({ centerQueue, rejectPatch, enableScheduling = false } = {}) {
+async function screen({ centerQueue, rejectPatch, enableScheduling = false, enableEroum = false } = {}) {
   const source = await readFile('app/order-ops-app.tsx', 'utf8');
   const ast = ts.createSourceFile('screen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let cursor = 0;
@@ -41,7 +42,8 @@ async function screen({ centerQueue, rejectPatch, enableScheduling = false } = {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: { NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING: String(enableScheduling) } }, ...policy, ...schedule, ...scheduleSettings, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...recipientRetentionModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, autoPreparationChannels,
+    process: { env: { NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING: String(enableScheduling), NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE: String(enableEroum) } }, ...policy, ...schedule, ...scheduleSettings, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...recipientRetentionModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,
@@ -753,6 +755,16 @@ test('보필 발주서는 저장 직후 금액 확인을 자동 등록하고, �
   assert.doesNotMatch(statusText(eroum), /자동으로 시작/);
   tree = eroum.render();
   assert.equal(eroum.button(tree, '금액 확인 실행').props.disabled, false);
+
+  // 준비 설정을 명시적으로 켠 이로움도 같은 PREPARE 패치를 쓰며 주문 승인은 만들지 않는다.
+  const enabledEroum = await screen({ enableEroum: true }); enabledEroum.render();
+  await enabledEroum.context.screenActions.handleFile(await book('20261215_직배(이로움) 모의.xlsx', 'DYJ-03'), vendorTarget('이로움'));
+  enabledEroum.render();
+  await enabledEroum.context.screenActions.saveJob();
+  assert.equal(enabledEroum.writes.length, 1);
+  assert.equal(enabledEroum.saved[0].status, 'QUEUED');
+  assert.equal(enabledEroum.saved[0].executionMode, 'PREPARE');
+  assert.equal(enabledEroum.saved[0].dashboardReview.finalSubmissionApproved, false);
 
   // 3) 자동 등록 저장이 실패해도 작업은 남고, 실패 사유와 버튼 안내를 보여 준다.
   const failing = await screen(); failing.render();

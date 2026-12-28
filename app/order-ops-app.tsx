@@ -1,5 +1,7 @@
 "use client";
 
+import { autoPreparationChannels } from "../worker/order-runner/auto-preparation.mjs";
+
 import { reviewGroups, reviewReason, formatWon, workerHeartbeatView, reviewCardView, shippingFeeLabel, quantityText } from "../worker/order-runner/review-display.mjs";
 import { submissionContent, approvalAmountProblem } from "../worker/order-runner/order-approval.mjs";
 import { analyzeDestination, centerOrderContext, RECIPIENT_MAX_LENGTH } from "../worker/order-runner/b2b-destination.mjs";
@@ -1011,7 +1013,7 @@ async function copyText(text: string) {
 const BUSY_JOB_STATUSES = ["QUEUED", "RUNNING", "AWAITING_REVIEW", "REVIEWED", "SUBMIT_QUEUED"];
 
 // 저장 직후 금액 확인(PREPARE)을 자동으로 등록하는 업체. 다른 업체는 사람이 버튼으로 시작한다.
-const AUTO_PREPARE_CHANNELS = ["보필"];
+const AUTO_PREPARE_CHANNELS = autoPreparationChannels(process.env.NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE);
 
 // 금액 확인 버튼과 자동 시작이 함께 쓰는 공통 검사. 부품 주문·수동 업체·시트 문제를 막는다.
 function preparationProblem(job: Job): string | null {
@@ -1022,7 +1024,7 @@ function preparationProblem(job: Job): string | null {
   return workbookProblem(job);
 }
 
-// 자동 시작은 공통 검사에 더해 모든 행이 보필 행이고 보류·실패 행이 하나도 없는 새 작업에만 허용한다.
+// 자동 시작은 허용 업체의 동일 업체 행이고 보류·실패 행이 하나도 없는 새 작업에만 허용한다.
 function autoPrepareProblem(job: Job): string | null {
   if (!AUTO_PREPARE_CHANNELS.includes(normalizeChannelName(job.sourceSystem))) return "금액 확인 자동 시작 대상 업체가 아닙니다.";
   const problem = preparationProblem(job);
@@ -1486,7 +1488,7 @@ export default function OrderOpsApp() {
         if (job) created.push(job as unknown as Job);
       }
       let savedMessage = uploadTarget && vendorAction(uploadTarget.channel)?.manualDone ? `클라우드 작업으로 저장했습니다. 아래 ${vendorAction(uploadTarget.channel)?.label} 작업에서 초안을 만들고, 업체에 보낸 뒤 발주 완료로 표시하세요.` : "클라우드 작업으로 저장했습니다.";
-      // 보필 작업은 저장 직후 금액 확인을 자동 등록한다. 센터 행을 합친 저장 결과를 기준으로 검사한다.
+      // 허용 업체 작업은 저장 직후 금액 확인을 등록한다. 센터 행을 합친 저장 결과로 검사한다.
       const autoJob = created.find(item => item.orderKind !== PARTS_ORDER_KIND && AUTO_PREPARE_CHANNELS.includes(normalizeChannelName(item.sourceSystem)));
       if (autoJob) {
         const problem = autoPrepareProblem(autoJob);
@@ -2275,6 +2277,8 @@ function WorkerReviewPanel({
                             <>
                               <span className="font-semibold">결제금액 {formatWon(group.amounts?.total)}</span>
                               <span className="text-xs text-slate-500">{shippingFeeLabel(group.amounts?.fee)}</span>
+                              {group.amounts?.installation !== undefined ? <span className="text-xs text-slate-500">설치비 {formatWon(group.amounts.installation)}</span> : null}
+                              {group.amounts?.remoteArea !== undefined ? <span className="text-xs text-slate-500">(배송비 중 도서산간비 {formatWon(group.amounts.remoteArea)})</span> : null}
                             </>
                           )}
                         </span>

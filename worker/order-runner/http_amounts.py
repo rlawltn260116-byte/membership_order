@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -36,7 +37,7 @@ def display_money(source, target):
     return money(text.replace(',', '').replace('원', '').strip())
 
 
-def render(source, fields, *, vendor='eroum', obj=None, quotes=None):
+def render(source, fields, *, vendor='eroum', obj=None, quotes=None, remote_source=None):
     node = shutil.which('node')
     if not node:
         raise LoginError('화면 계산 실행기 없음')
@@ -44,7 +45,7 @@ def render(source, fields, *, vendor='eroum', obj=None, quotes=None):
     child_env = {key: value for key, value in os.environ.items() if key.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR')}
     try:
         result = subprocess.run([node, '--max-old-space-size=64', str(Path(__file__).with_name('amount_renderer.mjs'))],
-            input=json.dumps(dict(source=source, fields=fields, vendor=vendor, obj=obj, quotes=quotes)),
+            input=json.dumps(dict(source=source, fields=fields, vendor=vendor, obj=obj, quotes=quotes, remoteSource=remote_source)),
             text=True, encoding='utf-8', capture_output=True, timeout=10, env=child_env)
     except (subprocess.TimeoutExpired, OSError):
         raise LoginError('화면 계산 시간 초과 또는 실행 실패: HOLD') from None
@@ -74,6 +75,8 @@ def quote_request(session, path, fields):
             '/shop/ajax.od_send_cost.php': {'it_id[]', 'qty[]', 'it_price[]', 'it_line_price[]', 'io_id[]', 'ca_id22[]', 'ca_id_raw[]', 'ca_id2_raw[]', 'ca_id3_raw[]'},
             '/shop/ajax.installation_cost.php': {'it_ids[]', 'ct_qtys[]'},
             '/shop/ordersendcost_new.php': {'address', 'it_ids[]'},
+            '/shop/ajax.remote_area_quote.php': {'it_id[]', 'io_id[]', 'io_type[]', 'ct_qty[]',
+                                                'od_b_zip', 'od_b_addr1', 'od_delivery_type'},
         },
         'bofeel': {'/order/cart_ps.php': {'mode', 'cartSno[]', 'receiverAddress', 'receiverAddressSub', 'totalCouponOrderDcPrice'}},
     }
@@ -90,7 +93,14 @@ def quote_request(session, path, fields):
                  'Origin': session.origin, 'X-Requested-With': 'XMLHttpRequest',
                  'Referer': session.origin + ('/shop/simple_order.php' if session.vendor == 'eroum' else '/order/order.php')})
     # 재시도하지 않으며 리다이렉트도 기존 세션의 NoRedirect 정책으로 차단한다.
-    with session.opener.open(request, timeout=30) as response:
+    # 견적 실패(예: 도서산간 400)는 본문·사유를 버리고 고정 문구로 HOLD한다.
+    try:
+        response = session.opener.open(request, timeout=30)
+    except urllib.error.HTTPError as exc:
+        session.trace.append({'method': 'POST', 'path': path, 'status': exc.code})
+        exc.close()
+        raise LoginError('금액 조회 응답 실패') from None
+    with response:
         session.trace.append({'method': 'POST', 'path': path, 'status': response.code})
         if response.code != 200:
             raise LoginError('금액 조회 응답 실패')
@@ -125,7 +135,22 @@ def expected_price(row, unit):
 
 def mark_verified(vendor, draft):
     from http_submission import ENDPOINTS, validate_request
-    validate_request(vendor, ENDPOINTS[vendor], 'POST', draft.fields, draft.fields, totals_verified=True)
+    # 이로움 다품목 준비는 각 행의 필드 허용 목록을 검사한다. 최종 전송기의
+    # 단일 행 제한과 보필 전용 제출 허용 목록은 그대로 유지한다.
+    validation_fields = draft.fields
+    if vendor == 'eroum' and draft.report.get('remote_quote_verified') is True:
+        if values(draft.fields, 'remote_area_fee_seen') != ['0']:
+            raise LoginError('도서산간비 0원 견적 미확인')
+        # 새 필드는 화면에 표시된 견적값이며 동의가 아니다. 준비 검증에서만
+        # 분리하고 최종 전송기의 허용 필드는 확장하지 않는다.
+        validation_fields = [(k,v) for k,v in draft.fields if k != 'remote_area_fee_seen']
+    if vendor == 'eroum' and len(values(validation_fields, 'it_id[]')) > 1:
+        for index in range(len(values(draft.fields, 'it_id[]'))):
+            fields = [(k, v) for k, v in validation_fields if k not in ('it_id[]', 'io_id[]', 'ct_qty[]')]
+            fields += [(k, values(validation_fields, k)[index]) for k in ('it_id[]', 'io_id[]', 'ct_qty[]')]
+            validate_request(vendor, ENDPOINTS[vendor], 'POST', fields, fields, totals_verified=True)
+    else:
+        validate_request(vendor, ENDPOINTS[vendor], 'POST', validation_fields, validation_fields, totals_verified=True)
     draft.expected_fields = copy.deepcopy(draft.fields)
     draft.amount_snapshot = tuple(draft.fields)
     draft.amount_verified_at = time.monotonic()
@@ -140,23 +165,69 @@ def validate_amount_snapshot(draft):
         raise LoginError('금액·결제·동의 검증 만료 또는 초안 변경')
 
 
+# 분석한 견적 모듈 주소. 주문서가 다른 견적 모듈을 불러오면 해시가 같아도 HOLD한다.
+REMOTE_SCRIPT_PATH = '/js/remote_area_quote.js?v=261218-shared-help'
+
+
+def remote_script_loaded(source):
+    srcs = [n.attrs.get('src', '') for n in Document(source).root.all('script') if 'remote_area' in n.attrs.get('src', '')]
+    paths = []
+    for src in srcs:
+        parts = urllib.parse.urlsplit(src)
+        if parts.scheme or parts.netloc:
+            if (parts.scheme, parts.netloc) != ('https', 'eroumcare.com'):
+                return False
+        paths.append(parts.path + ('?' + parts.query if parts.query else ''))
+    return [p for p in paths if 'remote_area_quote' in p] == [REMOTE_SCRIPT_PATH]
+
+
+def remote_fee(data):
+    """견적 성공 구조가 정확할 때만 쓴다. 실패 메시지·본문을 오류에 넣지 않는다."""
+    if (not isinstance(data, dict) or set(data) != {'status','message','data'} or data['status'] is not True or
+            not isinstance(data['message'], str) or not isinstance(data['data'], dict) or
+            set(data['data']) != {'remote_area_fee','region_type'} or
+            type(data['data']['remote_area_fee']) is not int or
+            not isinstance(data['data']['region_type'], str) or not data['data']['region_type']):
+        raise LoginError('도서산간 견적 실패 또는 응답 형식 변경')
+    return money(data['data']['remote_area_fee'])
+
+
 def verify_eroum(session, draft, group, source, objects):
     draft.report['submission_ready'] = False
     rows = group['rows']
-    if len(rows) != 1:
-        raise LoginError('최종 금액 검증은 승인된 단일 행만 허용')
+    if not rows or len(rows) > 30:
+        raise LoginError('금액 검증 행 개수 범위 밖')
     row = rows[0]; mapping = row['mapping']; fields = draft.fields
-    if type(row['quantity']) is not int or not 1 <= row['quantity'] <= 1000:
+    if any(type(r['quantity']) is not int or not 1 <= r['quantity'] <= 1000 for r in rows):
         raise LoginError('금액 검증 수량 범위 밖')
     if any(n.attrs.get('type') == 'checkbox' for n in Document(source).form('simple_order').all('input')):
         raise LoginError('기존에 없던 동의·저장 체크박스: 구조 재확인 필요')
-    if (values(fields, 'it_id[]') != [mapping['productId']] or values(fields, 'io_id[]') != [mapping['optionId']] or
-            mapping['optionName'] != '' or values(fields, 'ct_qty[]') != [str(row['quantity'])]):
+    if (values(fields, 'it_id[]') != [r['mapping']['productId'] for r in rows] or
+            values(fields, 'io_id[]') != [r['mapping']['optionId'] for r in rows] or
+            values(fields, 'ct_qty[]') != [str(r['quantity']) for r in rows]):
         raise LoginError('승인 상품·옵션·수량 불일치')
-    obj = objects[mapping['productId']]
-    unit = money(obj['it_price']); subtotal = unit * row['quantity']
-    expected_price(row, unit)
-    assert_recipient('eroum', fields, row['recipient'])
+    from http_preparation import eroum_option
+    units, line_totals, prices = [], [], []
+    for r in rows:
+        m = r['mapping']; obj = objects[m['productId']]
+        if obj.get('it_id') != m['productId'] or m['optionName'] != m['optionId'].replace('\x1e', ' > '):
+            raise LoginError('승인 옵션 표시명·상품 객체 불일치')
+        option = eroum_option(obj, m['optionId'])
+        base = money(obj['it_price'])
+        unit = base + (money(option['io_price']) if option else 0)
+        expected_price(r, unit)
+        units.append(unit); prices.extend([str(base), str(base)])
+        line_totals.append(unit * r['quantity'])
+    subtotal = sum(line_totals)
+    recipient = row['recipient'].copy()
+    if any({k:v for k,v in r['recipient'].items() if k != 'memo'} !=
+           {k:v for k,v in recipient.items() if k != 'memo'} for r in rows):
+        raise LoginError('배송지 묶음에 다른 수령인·주소 포함')
+    if any(r['recipient']['memo'] != recipient['memo'] for r in rows):
+        recipient['memo'] = ''
+    assert_recipient('eroum', fields, recipient)
+    if values(fields, 'prodMemo[]') != [r['recipient']['memo'] for r in rows]:
+        raise LoginError('행별 비고 불일치')
     if one(fields, 'od_settle_case') != '월 마감 정산' or one(fields, 'pen_type') != '0' or one(fields, 'od_delivery_type') != 'delivery1':
         raise LoginError('월 마감·일반주문·택배 분기 미확인')
     if money(one(fields, 'od_cp_price'), empty=True) or values(fields, 'od_temp_point'):
@@ -164,39 +235,86 @@ def verify_eroum(session, draft, group, source, objects):
     for key in ('cp_id[]', 'od_cp_id', 'sc_cp_id', 'dc_id', 'cp_price[]'):
         if any(value not in ('', '0') for value in values(fields, key)):
             raise LoginError('쿠폰·할인 식별자 또는 상품 할인 미검증')
-    first = render(source, fields, obj=obj)
+    render_objects = list(objects.values()) if len(rows) > 1 else objects[mapping['productId']]
+    remote = 'remote_area_quote.refresh();' in source
+    if remote and not remote_script_loaded(source):
+        raise LoginError('도서산간 견적 모듈 주소 변경')
+    if remote and values(fields, 'od_send_cost2') not in ([''], ['0']):
+        # 새 공식은 이 옛 추가배송비 필드를 쓰지 않는다. 0이 아닌 기본값은 의미가 확인될 때까지 보류한다.
+        raise LoginError('옛 추가배송비 필드 값 미확인')
+    render_options = {'remote_source': session.read_remote_script()} if remote else {}
+    first = render(source, fields, obj=render_objects, **render_options)
     mutable = {'od_price','org_od_price','od_send_cost','od_installation_cost','ct_price[]'}
+    if remote:
+        if values(fields,'remote_area_fee_seen') not in ([''], ['0']):
+            raise LoginError('기존 도서산간 견적값 재사용 금지')
+        mutable.add('remote_area_fee_seen')
     check_render_fields(fields, first['fields'], mutable)
-    if values(first['fields'], 'ct_price[]') != [str(subtotal)] or values(fields, 'it_price[]') != [str(unit), str(unit)]:
+    if values(first['fields'], 'ct_price[]') != list(map(str, line_totals)) or values(fields, 'it_price[]') != prices:
         raise LoginError('화면 단가·할인·상품 합계 불일치')
-    category = one(fields, 'ca_id_delivery[]')
+    count = len(rows)
+    for key in ('ca_id_delivery[]', 'ca_id[]', 'ca_id2[]', 'ca_id3[]'):
+        if len(values(fields, key)) != count:
+            raise LoginError('상품별 분류 필드 개수 불일치')
+    ids = [r['mapping']['productId'] for r in rows]
+    quantities = [r['quantity'] for r in rows]
     expected = [
-        {'path': './ajax.od_send_cost.php', 'data': {'it_id': [mapping['productId']], 'qty': [row['quantity']], 'it_price': [unit], 'it_line_price': [subtotal],
-            'io_id': [''], 'ca_id22': [category], 'ca_id_raw': [one(fields,'ca_id[]')], 'ca_id2_raw': [one(fields,'ca_id2[]')], 'ca_id3_raw': [one(fields,'ca_id3[]')]}},
-        {'path': './ajax.installation_cost.php', 'data': {'it_ids': [mapping['productId']], 'ct_qtys': [row['quantity']]}},
+        {'path': './ajax.od_send_cost.php', 'data': {'it_id': ids, 'qty': quantities, 'it_price': units, 'it_line_price': line_totals,
+            'io_id': [r['mapping']['optionId'] for r in rows], 'ca_id22': values(fields,'ca_id_delivery[]'),
+            'ca_id_raw': values(fields,'ca_id[]'), 'ca_id2_raw': values(fields,'ca_id2[]'), 'ca_id3_raw': values(fields,'ca_id3[]')}},
+        {'path': './ajax.installation_cost.php', 'data': {'it_ids': ids, 'ct_qtys': quantities}},
     ]
+    remote_payload = None
+    if remote:
+        if values(fields, 'io_type[]') != ['0'] * count:
+            raise LoginError('도서산간 견적 상품 유형 미확인')
+        remote_payload = {'it_id[]': ids, 'io_id[]': [r['mapping']['optionId'] for r in rows],
+                          'io_type[]': ['0'] * count, 'ct_qty[]': list(map(str,quantities)),
+                          'od_b_zip': recipient['postcode'], 'od_b_addr1': recipient['address'],
+                          'od_delivery_type': 'delivery1'}
+        expected.append({'path': './ajax.remote_area_quote.php', 'data': remote_payload})
     if first['requests'] != expected:
         raise LoginError('화면 계산 조회 상품·수량 불일치')
     quotes = {}
-    for request in expected:
+    for request in expected[:2]:
         payload = [(k+'[]', str(v)) for k, vals in request['data'].items() for v in vals]
         quotes[request['path']] = money(session.read_amount('/shop/'+request['path'][2:], payload))
-    extra = money(session.read_amount('/shop/ordersendcost_new.php', [('address', row['recipient']['address'])] +
-        [('it_ids[]', mapping['productId']) for _ in range(row['quantity'])]))
+    if remote:
+        payload = [(k,str(v)) for k,vals in remote_payload.items() for v in (vals if isinstance(vals,list) else [vals])]
+        remote_quote = session.read_amount('/shop/ajax.remote_area_quote.php', payload)
+        extra = remote_fee(remote_quote)
+        quotes['./ajax.remote_area_quote.php'] = remote_quote
+    else:
+        extra = money(session.read_amount('/shop/ordersendcost_new.php', [('address', row['recipient']['address'])] +
+            [('it_ids[]', r['mapping']['productId']) for r in rows for _ in range(r['quantity'])]))
     # 현재 화면 공식은 추가배송비를 총액에 더하지 않는다. 비영이면 과소청구를 피하여 HOLD.
-    if extra:
+    if extra and not remote:
         raise LoginError('추가 배송비 비영: 화면 총액 공식 미확정')
-    rendered = render(source, fields, obj=obj, quotes=quotes)
+    rendered = render(source, fields, obj=render_objects, quotes=quotes, **render_options)
     calculated = rendered['fields']; screen = rendered['display']
     check_render_fields(fields, calculated, mutable)
+    if rendered['requests'] != expected:
+        raise LoginError('금액 반영 뒤 조회 상품·수량 불일치')
     delivery = quotes['./ajax.od_send_cost.php']; installation = quotes['./ajax.installation_cost.php']
     if (money(screen['#order_price']) != subtotal or money(screen['#delivery_price']) != delivery or
-            money(screen['#add_installation_price']) != installation or money(screen['#total_price']) != subtotal + delivery + installation or
+            money(screen['#add_installation_price']) != installation or money(screen['#total_price']) != subtotal + delivery + installation + (extra if remote else 0) or
             money(one(calculated, 'od_price')) != subtotal or money(one(calculated, 'org_od_price')) != subtotal or
             money(one(calculated, 'od_send_cost')) != delivery or money(one(calculated, 'od_installation_cost')) != installation or
-            values(calculated,'ct_price[]') != [str(subtotal)]):
+            values(calculated,'ct_price[]') != list(map(str, line_totals))):
         raise LoginError('서버 계산·화면·초안 합계 불일치')
-    draft.fields = replace(calculated, 'od_send_cost2', str(extra))
+    if remote and (values(calculated,'remote_area_fee_seen') != [str(extra)] or
+                   screen.get('#remote_area_fee') != str(extra)+'원'):
+        raise LoginError('도서산간 견적·화면 표시값 불일치')
+    draft.fields = [(k,v) for k,v in (calculated if remote else replace(calculated,'od_send_cost2',str(extra)))]
+    draft.report['amounts'] = {'settlePrice': subtotal + delivery + installation + extra,
+                               'deliveryCharge': delivery + extra, 'installationCharge': installation,
+                               'remoteAreaCharge': extra}
+    if remote:
+        draft.report['remote_quote_verified'] = True
+    if extra:
+        draft.report.update(totals_recalculated=True,totals_match=True,additional_fee_hold=True)
+        draft.fields = replace(draft.fields,'remote_area_fee_seen','')
+        raise LoginError('추가 도서산간 배송비: 금액 표시 후 사람 확인 필요')
     mark_verified('eroum', draft)
 
 

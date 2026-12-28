@@ -32,9 +32,22 @@ export function httpSubmitAllowed(vendor, env = process.env) {
   return vendor === "bofeel" && String(env.B2B_HTTP_SUBMIT_VENDORS ?? "").split(",").map(value => value.trim()).includes(vendor);
 }
 
-export function usesHttp(job) {
+export function eroumPreparationJob(job, env = process.env) {
+  if (env.ENABLE_EROUM_HTTP_PREPARE !== 'true' || !job || job.executionMode !== 'PREPARE' ||
+      job.status === 'SUBMIT_QUEUED' || !Array.isArray(job.rows) || !job.rows.length ||
+      job.rows.some(row => !row || typeof row !== 'object') || isPartsOrder(job)) return false;
+  const source = norm(job.sourceSystem);
+  return (!source || vendorFor(source) === 'eroum') && Array.isArray(job.rows) && job.rows.length > 0 &&
+    job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && vendorFor(norm(row.sourceSystem) ? row.sourceSystem : source) === 'eroum');
+}
+
+export function runnableHttpJob(job, env = process.env) {
+  return bofeelOnlyJob(job) || eroumPreparationJob(job, env);
+}
+
+export function usesHttp(job, env = process.env) {
   return vendorFor(job.sourceSystem) === "bofeel" ||
-    Boolean(job.rows?.length && job.rows.every(row => vendorFor(row.sourceSystem) === "bofeel"));
+    Boolean(job.rows?.length && job.rows.every(row => vendorFor(row.sourceSystem) === "bofeel")) || eroumPreparationJob(job, env);
 }
 
 // 즉시실행기 요청 작업의 실행 경계: 작업 업체(비어 있으면 행이 상속)와 모든 행의 업체가 보필이고 부품 작업이 아니어야 한다.
