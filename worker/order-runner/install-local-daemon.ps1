@@ -26,10 +26,14 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dist') -Destination $release -R
 if ($LASTEXITCODE -ge 8) { throw '실행 의존성 복사 실패' }
 Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $EnvFile) 'local-daemon-stop') -ErrorAction SilentlyContinue
 $launcher = Join-Path $release 'run-local-daemon.ps1'
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`" -Node `"$node`" -EnvFile `"$EnvFile`"" -WorkingDirectory $release
+# -WindowStyle Hidden만으로는 Windows 터미널 창이 작업 표시줄에 남고, 그 창을 닫으면 실행기가 0xC000013A로 죽는다(12-28 재현).
+# conhost --headless로 창 없는 콘솔에서 실행한다.
+$powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument "--headless `"$powershell`" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`" -Node `"$node`" -EnvFile `"$EnvFile`"" -WorkingDirectory $release
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+# RestartCount는 실행 뒤 비정상 종료에는 듣지 않는다. 5분마다 확인해 실행기가 없을 때만 다시 켠다(IgnoreNew).
+$trigger = @((New-ScheduledTaskTrigger -AtLogOn -User $user), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)))
 $settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName

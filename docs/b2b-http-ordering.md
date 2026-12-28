@@ -710,7 +710,7 @@ recipientSource에 `비고 센터명` 또는 `파일명 센터명`을 기록하�
 
 비밀값은 2026-12-22부터 `worker.env`와 같은 폴더의 Windows DPAPI 암호화 보관소 `secrets.dpapi`를 우선 읽는다(현재 계정 전용, 풀리지 않으면 평문으로 넘어가지 않고 멈춤). 보관소가 없고 `SECRET_STORE=dpapi`도 없을 때만 기존 평문 `%USERPROFILE%/.membership-order/worker.env`와 `FIREBASE_SERVICE_ACCOUNT_FILE`(환경 파일 기준 상대 또는 절대 경로)을 쓴다. 감시기가 서비스 계정 내용을 자식의 `FIREBASE_SERVICE_ACCOUNT_JSON`으로 전달한다. 전환·새 PC 이전 절차는 `docs/local-pc-secrets-migration.md`를 따른다. Python은 `worker.env`의 `B2B_HTTP_PYTHON`이 우선이고 없으면 이 사용자 폴더의 Codex 런타임 Python을 사용한다. 현재 제출 스위치는 false이고 최종 승인 키가 없으므로 준비만 허용한다. 비밀값을 명령줄에 넣지 않는다.
 
-설치: `npm --prefix worker/order-runner run build` 후 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/install-local-daemon.ps1`을 실행한다. 작업 이름은 `MembershipOrderLocalDaemon`이다. 검증한 실행 파일·빌드·의존성을 `%USERPROFILE%/.membership-order/runner/설치시각-고유번호`에 복사하고 그 복사본으로 운영한다. 이후 개발 폴더의 수정·빌드는 운영 실행에 반영되지 않는다. 갱신은 새 요청을 멈추고 검증한 다음 다시 설치한다. 현재 사용자 로그온 시 숨김 PowerShell이 숨김 Node를 시작하고 감시기가 종료되면 실행기 반복문이 10초 뒤 다시 시작한다. 실행기 자체 실패는 스케줄러의 재시작 설정으로 보완한다. 재부팅 후 해당 사용자가 로그인해야 작동하며 PC가 꺼지거나 잠자면 즉시 처리는 불가능하다. 설치는 관리자 권한·계정 암호 저장을 요구하지 않는다.
+설치: `npm --prefix worker/order-runner run build` 후 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/install-local-daemon.ps1`을 실행한다. 작업 이름은 `MembershipOrderLocalDaemon`이다. 검증한 실행 파일·빌드·의존성을 `%USERPROFILE%/.membership-order/runner/설치시각-고유번호`에 복사하고 그 복사본으로 운영한다. 이후 개발 폴더의 수정·빌드는 운영 실행에 반영되지 않는다. 갱신은 새 요청을 멈추고 검증한 다음 다시 설치한다. 실행기는 `conhost --headless`로 창 없이 돈다. `-WindowStyle Hidden`만 쓰면 Windows 터미널 창이 작업 표시줄에 남고, 그 창을 닫으면 실행기만 `0xC000013A`로 죽는다(2026-12-28 재현). 스케줄러가 5분마다 확인해 실행기가 없으면 다시 켜고, 살아 있는 감시기가 있으면 새로 띄우지 않고 이어서 지켜본다. 현재 사용자 로그온 시 숨김 PowerShell이 숨김 Node를 시작하고 감시기가 종료되면 실행기 반복문이 10초 뒤 다시 시작한다. 실행기 자체 실패는 스케줄러의 재시작 설정으로 보완한다. 재부팅 후 해당 사용자가 로그인해야 작동하며 PC가 꺼지거나 잠자면 즉시 처리는 불가능하다. 설치는 관리자 권한·계정 암호 저장을 요구하지 않는다.
 
 전환 순서: 기존 실행이 끝났는지 확인 → 로컬 감시기의 `DAEMON_READY`와 스케줄러 Running 확인 → `gh workflow disable order-worker.yml --repo rlawltn260116-byte/membership_order` → `gh api repos/rlawltn260116-byte/membership_order/actions/workflows/order-worker.yml --jq .state`가 `disabled_manually`인지 확인 → Apps Script 즉시실행기에서 `stop` 실행 → 준비 요청한다. GitHub 비활성화는 기존 실행을 취소하지 않으므로 전환 전에 진행 중인 실행도 확인한다. 복귀할 때에는 로컬 작업을 모두 종료하고 감시기를 제거한 뒤 GitHub 워크플로와 Apps Script를 다시 켠다.
 
@@ -720,3 +720,27 @@ recipientSource에 `비고 센터명` 또는 `파일명 센터명`을 기록하�
 
 제거: 새 요청을 멈추고 active 실행이 없음을 확인한 뒤 `powershell -NoProfile -ExecutionPolicy Bypass -File worker/order-runner/uninstall-local-daemon.ps1`을 실행한다. 비밀값·로그·상태 파일은 보존하며 실행 중 워커를 강제 종료하지 않는다.
 중지 스크립트만 단독 실행한 경우에는 중지 표식이 남으므로 재개는 설치 스크립트로 한다. `Start-ScheduledTask`만 실행하면 중지 표식 때문에 감시기가 시작되지 않는다.
+
+
+## 이로움 HTTP 자동 준비 재점검 (2026-12-28, 인증 확인 실패로 중단)
+
+이번에는 기존 `QueueSession`으로 로그인 페이지 GET, 로그인 POST, 장바구니 GET을 각각 한 번 실행했다. 모든 요청 간격은 1.1초 이상이며, 장바구니 응답에서 로그인 상태를 확인하지 못해 `LoginVerificationError`로 중단했다. HTTP 200은 인증 성공의 증거가 아니다. 자격증명 오류인지 사이트 구조·세션 문제인지는 확정하지 않았다. 재로그인이나 브라우저 대체 시험은 하지 않았다.
+
+시작 장바구니와 최종 장바구니 상태는 **미확인**이다. 상품 담기·수정·삭제, 주문서 진입, 신규 배송지 초안·금액 대조, 옵션·다품목 시험은 실행하지 않았다. 이번 실행의 최종 주문 POST·결제는 **0건**이며 고객정보 전송, 운영 Firebase·설정·설치본 변경은 없다. 시험 메모는 빈 값으로 준비했으나 초안 작성 단계에 도달하지 않았다. 기존 기록의 빈 장바구니 판정을 현재 상태로 인용하지 않는다.
+
+현재 코드로 확인한 보필 대비 차이:
+
+| 항목 | 확인한 코드와 남은 일 |
+| --- | --- |
+| 기본 상품·금액 | `http_queue.py:prepare_eroum_group`과 `http_amounts.py:verify_eroum`에 이미 있다. 단일 기본 행만 최종 금액을 검증하며, 추가 배송비가 0이 아니거나 계산 소스 해시가 바뀌면 HOLD한다. 실제 사이트 재검증 필요. |
+| 옵션 | 연결표에 DA-006 회색이 있지만 `eroum_product_fields`는 `options == []`만 허용한다. 옵션 연결표가 있다고 HTTP 준비를 지원하는 것은 아니다. |
+| 다품목 | 그룹에 여러 상품 필드를 만들 수 있지만 `verify_eroum`은 단일 행, `amount_renderer.mjs`도 단일 상품 행을 전제로 한다. 합계·배송비·할인 검증을 확장해야 한다. |
+| 분할 배송지 | 계획의 배송지 그룹을 순서대로 초안 작성하지만, 이로움의 최종 준비 판정은 한 묶음·한 행으로 제한한다. 배송지마다 독립된 신규 초안과 결과를 검증해야 한다. |
+| 상품 연결표 | `data/b2b-product-map.json`의 이로움 항목은 DYJ-03 기본 상품과 DA-006 회색이다. 승인 상품 범위를 확대하려면 사이트 옵션 ID·가격·구매 제한 대조 필요. |
+| Node 진입점 | `b2b-orders.mjs:usesHttp`, `b2b-queue.mjs:runQueueVendor/prepareHttpJob`는 보필 전용이다. 이로움 준비를 실제 호출하지 못한다. |
+| 회사 PC 감시기 | `local-daemon.mjs:eligible`와 `src/index.ts`의 작업 선점도 보필 전용이다. 코드뿐 아니라 배포된 설치본과 설정 전환은 별도 작업이다. |
+| 승인 금액 | Python의 금액 보고 추출과 Node 승인 금액은 보필 `settlePrice/totalDeliveryCharge`에 맞춰져 있다. 이로움 합계·배송비 보고 연결 필요. |
+
+인증 실패 뒤에는 구현과 추가 사이트 시험을 중단했다. 위 항목은 누락 분석이며 구현 완료가 아니다. 실제 제출 허용 목록·스위치·승인·원장·잠금 코드는 변경하지 않았다. 먼저 사람이 로그인 가능 여부와 계정 동시 사용·장바구니 상태를 확인해야 한다. 그 뒤 기본 상품부터 다시 시험하고, 통과한 경우에만 옵션 및 다품목으로 진행한다. 제출 허용 여부, 지원 상품·옵션 범위, 분할 배송지 처리, 준비 감시기 운영 적용은 그 결과를 보고 별도로 결정해야 한다.
+
+민감 응답·쿠키·계정 값은 기록하지 않았다. 요청 경로·상태·중단 단계는 로컬 제외 경로 `.orca-routing/tasks/e021a4e533064599/live-result.json`에 있다. 이번 결과는 인증 인프라 중단 보고이며 자동발주 준비 완료나 독립 검토 통과를 의미하지 않는다.

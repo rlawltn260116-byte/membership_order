@@ -16,3 +16,10 @@ New-Item -Path $stopFile -ItemType File -Force | Out-Null
 # 감시기가 접수를 멈추고 자식이 끝난 뒤 스스로 종료하도록 요청한다.
 foreach ($entry in $listener) { Wait-Process -Id $entry.OwningProcess -Timeout 30 -ErrorAction Stop }
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TaskName }
+# 작업 중지는 창 없는 콘솔만 끝내고 실행기 PowerShell을 남길 수 있다. 중지 표식이 지워진 뒤 옛 버전을 다시 켜지 않도록 끝까지 확인한다.
+$runner = Join-Path (Split-Path -Parent $EnvFile) 'runner'
+$launchers = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($runner) -and $_.CommandLine.Contains('run-local-daemon.ps1') -and $_.ProcessId -ne $PID })
+foreach ($launcher in $launchers) {
+  Wait-Process -Id $launcher.ProcessId -Timeout 15 -ErrorAction SilentlyContinue
+  if (Get-Process -Id $launcher.ProcessId -ErrorAction SilentlyContinue) { Stop-Process -Id $launcher.ProcessId -Force -Confirm:$false }
+}

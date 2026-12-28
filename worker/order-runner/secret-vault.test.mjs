@@ -353,3 +353,44 @@ test('실제 Windows: 준비 전용(제출용 값 없음) PC도 가져오기·�
   assert.deepEqual(readSecretVault(fresh.vault), { BOFEEL_LOGIN_PASSWORD: 'pw-only-1', FIREBASE_SERVICE_ACCOUNT_JSON: fakeServiceAccount });
   for (const dir of [home.dir, fresh.dir]) rmSync(dir, { recursive: true, force: true });
 });
+
+test('실행기는 살아 있는 감시기를 이어서 지켜보고, 끝나면 다시 켜며, 중지하면 함께 끝난다', { skip: !windows }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mo-launcher-test-')), release = join(dir, 'runner', 'mock'), log = join(dir, 'log.txt');
+  mkdirSync(release, { recursive: true });
+  writeFileSync(join(dir, 'worker.env'), 'X=1'); writeFileSync(log, '');
+  writeFileSync(join(release, 'run-local-daemon.ps1'), readFileSync(join(here, 'run-local-daemon.ps1')));
+  const { createServer } = await import('node:net');
+  const port = await new Promise(done => { const probe = createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => done(port)); }); });
+  writeFileSync(join(release, 'local-daemon.mjs'), `import { createServer } from 'node:net'; import { existsSync, appendFileSync } from 'node:fs';
+const log = text => appendFileSync(${JSON.stringify(log)}, text + ' ' + process.pid + '\\n');
+createServer().on('error', () => { log('DUPLICATE'); process.exit(1); }).listen(${port}, '127.0.0.1', () => log('READY'));
+setInterval(() => { if (existsSync(${JSON.stringify(join(dir, 'local-daemon-stop'))})) process.exit(0); }, 100);`);
+  const lines = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+  const until = async (check, label) => { for (const end = Date.now() + 40_000; Date.now() < end;) { if (check()) return; await new Promise(done => setTimeout(done, 100)); } assert.fail(label); };
+  const orphan = spawn(process.execPath, [join(release, 'local-daemon.mjs'), join(dir, 'worker.env')], { stdio: 'ignore', windowsHide: true });
+  let launcher;
+  try {
+    await until(() => lines().length === 1, '감시기 시작');
+    launcher = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(release, 'run-local-daemon.ps1'), '-Node', process.execPath, '-EnvFile', join(dir, 'worker.env'), '-Port', String(port)], { stdio: 'ignore', windowsHide: true });
+    await new Promise(done => setTimeout(done, 6000));
+    assert.deepEqual(lines(), [`READY ${orphan.pid}`]); // 중복 실행하지 않는다.
+    assert.equal(launcher.exitCode, null);
+    orphan.kill();
+    await until(() => lines().length === 2, '감시기 재시작');
+    assert.match(lines()[1], /^READY /);
+  } finally {
+    writeFileSync(join(dir, 'local-daemon-stop'), '');
+    orphan.kill();
+    if (launcher) await until(() => launcher.exitCode !== null, '실행기 종료').catch(error => { launcher.kill(); throw error; });
+  }
+  assert.equal(lines().some(line => line.startsWith('DUPLICATE')), false);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+test('설치 스크립트는 창 없는 콘솔과 5분 주기 확인으로 실행기를 등록하고 중지 스크립트는 실행기 종료까지 확인한다', () => {
+  const install = readFileSync(join(here, 'install-local-daemon.ps1'), 'utf8'), stop = readFileSync(join(here, 'stop-local-daemon.ps1'), 'utf8');
+  assert.match(install, /-Execute "\$env:SystemRoot\\System32\\conhost\.exe" -Argument "--headless/);
+  assert.match(install, /-AtLogOn[\s\S]*-RepetitionInterval \(New-TimeSpan -Minutes 5\)/);
+  assert.match(install, /-MultipleInstances IgnoreNew/);
+  assert.match(stop, /run-local-daemon\.ps1[\s\S]*Wait-Process -Id \$launcher\.ProcessId -Timeout 15/);
+});
