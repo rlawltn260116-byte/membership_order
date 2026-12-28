@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MailService, createTransport } from './core.mjs';
+import { MailService, createTransport, safeMessage } from './core.mjs';
 
 export function createMailServer({config, ledgerDir, transport}) {
   const service = new MailService({config,ledgerDir,transport:transport || createTransport(config)});
@@ -23,16 +23,15 @@ export function createMailServer({config, ledgerDir, transport}) {
       if(req.method === 'GET' && req.url === '/history') return reply(200,await service.history());
       if(req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')) return reply(400,{error:'JSON 요청이 필요합니다.'});
       let size=0; const chunks=[];
-      for await (const chunk of req) {size+=chunk.length;if(size>20_000_000) throw new Error('업로드 용량을 초과했습니다.');chunks.push(chunk);}
+      for await (const chunk of req) {size+=chunk.length;if(size>20_000_000) throw Object.assign(new Error('업로드 용량을 초과했습니다.'),{safe:true});chunks.push(chunk);}
       let data;
-      try {data=JSON.parse(Buffer.concat(chunks).toString('utf8'));} catch {throw new Error('요청 형식이 올바르지 않습니다.');}
-      if(req.url === '/drafts') return reply(200,await service.upload(data.files));
+      try {data=JSON.parse(Buffer.concat(chunks).toString('utf8'));} catch {throw Object.assign(new Error('요청 형식이 올바르지 않습니다.'),{safe:true});}
+      if(req.url === '/drafts') return reply(200,await service.upload(data.files,{autoSend:data.autoSend === true}));
       if(req.url === '/send') return reply(200,await service.send(data.id,{reviewed:data.reviewed,mode:data.mode}));
       return reply(404,{error:'지원하지 않는 요청입니다.'});
     } catch(error) {
       // 서비스 응답·토큰·주소를 예외 원문에 담지 않는다.
-      const message = /^[가-힣0-9A-Za-z ··~\-()]+[.。]?$/.test(error.message) ? error.message : '처리할 수 없습니다. 서버 설정과 발송 기록을 확인하세요.';
-      reply(400,{error:message});
+      reply(400,{error:safeMessage(error)});
     }
   });
   return {server,service};
@@ -44,5 +43,5 @@ if(process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.arg
   const config=JSON.parse(await readFile(configPath,'utf8'));
   const ledgerDir=path.join(path.dirname(path.resolve(configPath)),'ims-mail-ledger');
   const {server}=createMailServer({config,ledgerDir});
-  server.listen(4319,'127.0.0.1',()=>console.log('IMS 시험 메일 서버가 127.0.0.1:4319에서 대기합니다. 실제 업체 발송은 꺼져 있습니다.'));
+  server.listen(4319,'127.0.0.1',()=>console.log(`IMS 메일 서버가 127.0.0.1:4319에서 대기합니다. 자동 발송 ${config.autoSend?.enabled === true ? `켜짐(${config.autoSend.mode ?? 'dry-run'})` : '꺼짐'}. 실제 업체 발송은 금지되어 있습니다.`));
 }
