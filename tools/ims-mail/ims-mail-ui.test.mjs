@@ -48,7 +48,7 @@ test('자동 발송 결과는 업로드 직후 표시하고 같은 초안의 수
     fetch:async(url,options)=>{
       const body=options?.body ? JSON.parse(options.body):null;requests.push({url,body});
       return {ok:true,json:async()=>url.endsWith('/drafts') ? [
-        {id:'auto-1',filename:body.files[0].filename,provider:'outlook',subject:'합성 제목',body:'합성 본문',sheets:[],auto:{status:'DRY_RUN',mode:'dry-run'}},
+        {id:'auto-1',filename:body.files[0].filename,provider:'gmail',subject:'합성 제목',body:'합성 본문',sheets:[],auto:{status:'DRY_RUN',mode:'dry-run'}},
         {id:'skip-1',filename:'다른 파일.xlsx',provider:'gmail',subject:'합성 제목',body:'합성 본문',sheets:[],auto:{skipped:'경고가 있어 자동 발송하지 않았습니다.'}},
       ] : url.endsWith('/history') ? [{id:'h1',at:'2026-12-28T00:00:00Z',provider:'outlook',mode:'dry-run',status:'DRY_RUN',trigger:'auto'}] : []};
     }};
@@ -65,7 +65,7 @@ test('자동 발송 결과는 업로드 직후 표시하고 같은 초안의 수
   await new Promise(r=>setTimeout(r,5));tree=render();
   assert.equal(requests[0].body.autoSend,true);assert.ok(requests[1].url.endsWith('/history'));
   const page=text(tree);
-  assert.match(page,/자동 모의 발송 · DRY_RUN/);assert.match(page,/회사 Outlook/);assert.match(page,/Gmail\(외부메일\)/);
+  assert.match(page,/자동 모의 발송 · DRY_RUN/);assert.match(page,/Gmail/);assert.match(page,/회사 Outlook\(이전 기록\)/);
   assert.match(page,/자동 발송 안 함: 경고가 있어/);assert.match(page,/모의 발송\(자동\)/);
   const reviews=nodes(tree).filter(n=>n.type==='input' && n.props.type === 'checkbox' && n.props['aria-label'] !== '업로드 후 자동 발송');
   assert.equal(reviews[0].props.disabled,true,'자동 발송된 초안은 다시 보낼 수 없다');

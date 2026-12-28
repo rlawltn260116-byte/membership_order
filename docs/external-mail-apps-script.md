@@ -1,6 +1,6 @@
 # Gmail(Apps Script) 외부메일 시험
 
-외부메일은 개인 Gmail 계정의 Apps Script `MailApp`으로 보낸다. 2026-12-28 사용자 지시에 따라 IMS 자동 메일은 시간표의 외부메일 업체(삼주유니콘·삼원스카이·건강홈케어)만 Gmail로, 나머지는 회사 Outlook으로 보낸다(12-14 Gmail 통일 결정 대체). 연결은 `docs/ims-mail-orders.md`를 따른다. SMTP 비밀번호·앱 비밀번호를 사용하지 않는다. 이 문서는 사용자가 직접 설치하는 절차이며 코드 작성 중에는 배포·실제 발송을 하지 않는다. 도구는 개인 Gmail의 `/macros/s/…/exec` URL 기준이며 Workspace의 `/a/macros/…` URL은 지원하지 않는다.
+외부메일은 개인 Gmail 계정의 Apps Script `MailApp`으로 보낸다. 2026-12-28 사용자 결정(회사 Outlook 관리자 승인이 어려움)에 따라 IMS 자동 메일은 모든 업체를 이 Gmail 경로로 보낸다. 외부메일 업체만 Gmail로 나누던 규칙과 Outlook 경로는 폐기했다. 연결은 `docs/ims-mail-orders.md`를 따른다. SMTP 비밀번호·앱 비밀번호를 사용하지 않는다. 이 문서는 사용자가 직접 설치하는 절차이며 코드 작성 중에는 배포·실제 발송을 하지 않는다. 도구는 개인 Gmail의 `/macros/s/…/exec` URL 기준이며 Workspace의 `/a/macros/…` URL은 지원하지 않는다.
 
 **실제 업체 발송 금지. 첫 시험은 본인 회사 주소 한 곳만 허용한다.** 허용 목록에 업체 주소나 그룹·메일링리스트를 넣지 않는다. 본인 회사 주소의 자동 전달 규칙도 확인한다. 첨부에는 실제 주문·수취인 자료를 쓰지 않는다.
 

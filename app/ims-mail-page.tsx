@@ -13,7 +13,7 @@ type Draft = {
 };
 type History = {id: string; at: string; status: string; mode: string; provider: string; trigger?: string};
 const endpoint = "http://127.0.0.1:4319";
-const providerLabel = (provider?: string) => provider === "outlook" ? "회사 Outlook" : provider === "gmail" ? "Gmail(외부메일)" : provider || "경로 미확인";
+const providerLabel = (provider?: string) => provider === "outlook" ? "회사 Outlook(이전 기록)" : provider === "gmail" ? "Gmail" : provider || "경로 미확인";
 const modeLabel = (mode?: string) => mode === "test" ? "시험 주소 발송" : mode === "dry-run" ? "모의 발송" : mode || "";
 
 export default function ImsMailPage() {
@@ -72,7 +72,7 @@ export default function ImsMailPage() {
   }
   return <section className="space-y-3 rounded-2xl border border-[#d5dae1] bg-white p-4" aria-label="IMS 업체별 메일">
     <h2 className="text-xl font-bold">IMS 업체별 메일 초안</h2>
-    <p className="text-sm text-slate-600">여러 원본 발주서를 한 번에 올리세요. 업체별로 회사 Outlook 또는 Gmail(시간표의 외부메일 업체) 경로를 정합니다. 자동 발송을 켜면 경고가 없는 이메일 업체 초안을 업로드 직후 보냅니다. 실제 업체 발송은 금지되어 있어 모의 발송 또는 본인 회사 허용 주소 시험만 됩니다.</p>
+    <p className="text-sm text-slate-600">여러 원본 발주서를 한 번에 올리세요. 모든 업체는 Gmail로 보냅니다. 자동 발송을 켜면 경고가 없는 이메일 업체 초안을 업로드 직후 보냅니다. 실제 업체 발송은 금지되어 있어 모의 발송 또는 본인 회사 허용 주소 시험만 됩니다.</p>
     <p className="text-sm text-slate-600">기존 B2B몰·ERP·카톡 업체도 메일 초안을 미리 볼 수 있습니다. 이 화면의 시험으로 기존 발주 수단이 변경되지는 않습니다.</p>
     <label className="block text-sm"><input type="checkbox" aria-label="업로드 후 자동 발송" disabled={busy} checked={autoSend} onChange={e=>setAutoSend(e.target.checked)} /> 업로드하면 준비된 메일을 자동 발송(서버 자동 발송 설정이 켜진 경우만)</label>
     <input aria-label="IMS 발주서 여러 파일 업로드" type="file" accept=".xlsx" multiple disabled={busy} onChange={e=>{

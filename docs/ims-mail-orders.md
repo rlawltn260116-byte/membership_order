@@ -1,19 +1,16 @@
-# IMS 업로드 자동 메일(회사 Outlook·Gmail)
+# IMS 업로드 자동 메일(전 업체 Gmail)
 
 주문 운영 페이지의 **IMS 메일 발주**에서 여러 파일을 올리면 파일별 업체·날짜·오전/오후와 수신자·제목·본문·원본 엑셀 첨부가 있는 초안을 만든다. 서버 설정 `autoSend.enabled=true`이고 화면의 **업로드 후 자동 발송**이 켜져 있으면 조건을 만족한 초안을 업로드 직후 보낸다(아래 "자동 발송"). 그 밖의 초안은 검토 확인 후 모의 발송 또는 허용 주소 시험 발송을 직접 누른다. 기존 B2B몰·ERP·카톡 발주 수단을 변경하거나 작업을 완료 처리하지 않는다.
 
-## 업체별 발송 경로
+## 발송 경로
 
-사용자 지시(2026-12-28 "대다수는 아웃룩, 일부는 구글메일")에 따라 12-14의 Gmail 통일 결정을 대체한다. 기준은 11-17·11-18 사용자 결정과 같다.
+사용자 결정(2026-12-28)에 따라 **모든 업체를 Gmail(Apps Script)로 보낸다.** 회사 Outlook(Microsoft Graph) 발송은 관리자 승인이 어려워 쓰지 않기로 해 코드·설정·화면 문구를 제거했다. 같은 날 앞서 정한 "대다수 Outlook, 일부 Gmail" 분리와 11-17·11-18의 외부메일 업체만 Gmail 규칙을 대체한다.
 
-| 경로 | 대상 | 근거 |
-|---|---|---|
-| Gmail(Apps Script) | 삼주유니콘, 삼원스카이, 건강홈케어 | 시간표 `note`에 `외부메일`이 있는 업체. 회사 Outlook으로 보낼 수 없다 |
-| 회사 Outlook(공용 사서함, Microsoft Graph) | 그 밖의 모든 업체. 현재 이메일 업체는 나이스텍, 엠씨텍, 안앤락(오전·오후), 진산메디칼, 코리아케어서프라이 | 나머지 이메일 업체는 회사 Outlook |
+경로 판정은 `tools/ims-mail/core.mjs`의 `mailProvider` 한 곳이며 항상 `gmail`을 돌려준다. 업체별 `routes` 설정은 없어졌고 남아 있어도 무시한다. 예전 시험 원장에 남은 `provider:"outlook"` 기록은 삭제·변환하지 않고 발송 기록 화면에서 `회사 Outlook(이전 기록)`으로 계속 읽힌다. 중복 차단은 경로와 무관하게 해시로 판정하므로 이전 기록의 같은 파일도 계속 막는다.
 
-판정은 `tools/ims-mail/core.mjs`의 `mailProvider` 한 곳이다. 저장소의 `worker/order-runner/data/direct-delivery-schedule.json`을 읽으므로 운영 페이지에서 Firebase 시간표의 메모를 바꿔도 로컬 서버에는 반영되지 않는다. 예외는 로컬 설정 `routes`에 `{"업체명":"outlook"}` 또는 `"gmail"`로 둔다. 다른 값은 거부한다.
+기존에 Outlook 대상이던 업체(나이스텍·엠씨텍·안앤락·진산메디칼·코리아케어서프라이 등)에는 경로 변경 사유와 이후 메일 수신 주소 변경을 알리는 양해 메일을 사용자가 보낸다. 문안과 발송은 이 문서 범위 밖이다. 사용자가 회사 Outlook에서 직접 보내며 이 프로그램으로는 보내지 않는다.
 
-**실제 업체 발송은 코드에서 지원하지 않는다.** `live` 모드를 거부하고 서버 설정의 본인 회사 시험 주소 한 곳으로 수신자를 강제한다. 자동 발송도 같은 경로를 쓴다. 시험 발송은 로컬 `enableTestSend=true`와 경로별 설정이 모두 필요하다. Gmail은 Apps Script 발송 속성 `true`와 같은 주소의 서버 허용 목록이 추가로 필요하다. 기본은 꺼짐이다. 실제 업체 발송 금지를 사용자가 풀면 `MailService.dispatch`의 수신자 강제와 모드 검사를 별도 검토와 함께 바꿔야 한다. 이번 검증은 합성 파일·모의 서비스만 사용하며 실제 메일·웹앱·Graph 요청·설정 변경·배포는 수행하지 않았다.
+**실제 업체 발송은 코드에서 지원하지 않는다.** `live` 모드를 거부하고 서버 설정의 본인 회사 시험 주소 한 곳으로 수신자를 강제한다. 자동 발송도 같은 경로를 쓴다. 시험 발송은 로컬 `enableTestSend=true`와 Gmail 설정이 모두 필요하다. Apps Script 발송 속성 `true`와 같은 주소의 서버 허용 목록이 추가로 필요하다. 기본은 꺼짐이다. 실제 업체 발송 금지를 사용자가 풀면 `MailService.dispatch`의 수신자 강제와 모드 검사를 별도 검토와 함께 바꿔야 한다. 이번 검증은 합성 파일·모의 서비스만 사용하며 실제 메일·웹앱 요청·설정 변경·배포는 수행하지 않았다.
 
 ## 자동 발송
 
@@ -31,28 +28,6 @@
 - 원장에 같은 파일 또는 내용의 같은 모드 기록이 없다. 중복·불명 기록은 자동 재시도하지 않는다.
 
 자동 발송 결과는 원장에 `trigger:"auto"`로 남고 화면에서 그 초안의 수동 버튼을 잠근다. 보내지 않은 초안은 사유(`자동 발송 안 함: …`)를 표시하고 사람 검토 흐름으로 남긴다.
-
-## 회사 Outlook 연결(Microsoft Graph)
-
-브라우저 없이 HTTP로 보내기 위해 Microsoft Graph의 앱 전용 `sendMail`을 쓴다. 공용 사서함 `POST /users/{공용사서함}/sendMail`에 원본 첨부와 `X-IMS-Idempotency-Key`(원본 SHA-256) 머리글을 넣고 보낸편지함에 저장한다. 응답 `202`만 `ACCEPTED`이며 그 밖의 응답·시간 초과는 `UNKNOWN`이다. 토큰은 원장 예약 전에 받아 그 발송에 그대로 쓰므로 인증 실패는 기록 없이 멈춘다. 유효 시간이 5분 이하인 토큰은 거부한다. 첨부 원본은 700KB 이하라 Graph 단일 요청 한도(4MB) 안이다.
-
-회사 Microsoft 365 관리자 승인이 아직 확인되지 않았다. 실제 연결 전에 관리자가 아래를 해야 한다.
-
-1. Microsoft Entra ID에 앱을 등록하고 디렉터리(테넌트) ID와 애플리케이션(클라이언트) ID를 받는다. 클라이언트 비밀을 만들고 만료일을 기록한다. 값은 저장소 밖 비밀 JSON에만 둔다.
-2. 발신 범위를 **공급망혁신팀 공용 사서함 한 곳**으로 제한해 권한을 준다. Entra 권한과 Exchange 권한은 합산되므로 아래 두 방식 중 하나만 쓴다.
-   - **A. RBAC for Applications(권장):** Entra에는 Graph `Mail.Send` 애플리케이션 권한을 **부여하지 않는다**(이미 동의했다면 제거한다). Exchange Online에서 앱의 서비스 주체를 등록하고(`New-ServicePrincipal`), 공용 사서함만 포함하는 관리 범위를 만들고, `Application Mail.Send` 역할을 그 범위로 할당한다(`New-ManagementRoleAssignment -App … -Role "Application Mail.Send" -CustomResourceScope …`).
-   - **B. Application Access Policy(기존 방식):** Entra에 Graph `Mail.Send` 애플리케이션 권한을 추가하고 관리자 동의를 한 뒤, 공용 사서함이 든 메일 사용 보안 그룹으로 `New-ApplicationAccessPolicy -AccessRight RestrictAccess`를 만든다. 이 정책이 없으면 앱은 조직의 모든 사서함에서 보낼 수 있다.
-3. 관리자가 허용 사서함은 통과하고 범위 밖 사서함은 거부되는지 확인한다(A: `Test-ServicePrincipalAuthorization`, B: `Test-ApplicationAccessPolicy`). 반영까지 시간이 걸릴 수 있다.
-4. 위 확인 전에는 `outlook` 설정을 넣지 않는다.
-5. 회사 메일 보안 정책(DLP·외부 전송 규칙)이 엑셀 첨부의 외부 발송을 막는지 확인한다.
-
-비밀 JSON에는 아래 항목을 추가한다. 값은 가짜 예시다. 테넌트·클라이언트 ID는 GUID만, 발신 사서함은 주소 하나만 허용한다.
-
-```json
-"outlook": {"tenantId": "<디렉터리 ID>", "clientId": "<애플리케이션 ID>", "clientSecret": "<클라이언트 비밀>", "mailbox": "shared@example.invalid"}
-```
-
-Graph에는 Apps Script 같은 서버 쪽 수신자 허용 목록이 없다. 시험 단계의 수신자 제한은 로컬 서버의 시험 주소 강제가 유일한 잠금이다. 불명 결과는 공용 사서함 보낸편지함에서 `X-IMS-Idempotency-Key` 머리글로 대조한다.
 
 ## 표본 구조와 범위
 
@@ -81,14 +56,12 @@ Graph에는 Apps Script 같은 서버 쪽 수신자 허용 목록이 없다. 시
   "testRecipient": "self@example.invalid",
   "enableTestSend": false,
   "vendors": {"안앤락": "vendor@example.invalid"},
-  "routes": {},
   "autoSend": {"enabled": false, "mode": "dry-run"},
-  "gmail": {"url": "<기존 Gmail 웹앱 /exec URL>", "token": "<기존 서버 토큰>"},
-  "outlook": {"tenantId": "<디렉터리 ID>", "clientId": "<애플리케이션 ID>", "clientSecret": "<클라이언트 비밀>", "mailbox": "shared@example.invalid"}
+  "gmail": {"url": "<기존 Gmail 웹앱 /exec URL>", "token": "<기존 서버 토큰>"}
 }
 ```
 
-`allowedOrigins`에는 실제 페이지의 정확한 출처(프로토콜·호스트·포트)를 넣고 경로·끝 슬래시는 넣지 않는다. 개발 서버가 5173 포트를 쓰면 해당 출처를 설정한다. `vendors` 키는 파일명의 업체명이며 미설정이면 화면에 표시한다. 시험 주소가 없으면 모의 발송도 차단한다. `routes`는 업체별 경로 예외이며 생략하면 위 "업체별 발송 경로" 기준을 따른다. 쓰지 않는 경로의 설정은 비워 둘 수 있다.
+`allowedOrigins`에는 실제 페이지의 정확한 출처(프로토콜·호스트·포트)를 넣고 경로·끝 슬래시는 넣지 않는다. 개발 서버가 5173 포트를 쓰면 해당 출처를 설정한다. `vendors` 키는 파일명의 업체명이며 미설정이면 화면에 표시한다. 시험 주소가 없으면 모의 발송도 차단한다.
 
 3. 환경변수 `IMS_MAIL_CONFIG`에 비밀 파일 경로만 지정하고 `node tools/ims-mail/server.mjs`를 실행한다. 파일 옆 `ims-mail-ledger/`에 원장을 만든다. 기존 비밀 파일 권한을 유지하고 공유 폴더에 두지 않는다.
 4. **IMS 메일 발주**에서 합성 파일을 올린다. 브라우저의 로컬 네트워크 접근은 사용자가 결정하며 회사 정책으로 차단되면 우회하지 않는다. 다른 PC의 브라우저는 같은 PC 서버에 연결되지 않는다.
@@ -117,4 +90,4 @@ npx tsc --noEmit
 npx eslint app/ims-mail-page.tsx tools/ims-mail/*.mjs
 ```
 
-합성 엑셀·모의 Gmail·모의 Graph·로컬 HTTP만 사용한다. 업체별 경로 판정, Outlook 토큰·발송 요청 형식·인증 실패·응답 불명, 자동 발송 조건과 원장 기록도 시험한다. UI 시험은 실제 컴포넌트의 업로드·검토 체크·버튼 핸들러를 실행하고 기존 주문 업로드·시트 선택·주문 승인 회귀 시험도 포함한다.
+합성 엑셀·모의 Gmail·로컬 HTTP만 사용한다. 전 업체 Gmail 경로 판정, Outlook 경로 거부, Gmail 요청 형식·응답 불명, 자동 발송 조건과 원장 기록도 시험한다. UI 시험은 실제 컴포넌트의 업로드·검토 체크·버튼 핸들러를 실행하고 기존 주문 업로드·시트 선택·주문 승인 회귀 시험도 포함한다.

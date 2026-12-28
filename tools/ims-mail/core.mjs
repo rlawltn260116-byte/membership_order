@@ -11,7 +11,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const fail = message => { throw Object.assign(new Error(message), {safe:true}); };
 export const safeMessage = (error, fallback = '처리할 수 없습니다. 서버 설정과 발송 기록을 확인하세요.') => error?.safe ? error.message : fallback;
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-export const PROVIDERS = ['outlook', 'gmail'];
+export const PROVIDERS = ['gmail'];
 export const AUTO_MODES = ['dry-run', 'test'];
 export function fileIdentity(filename) {
   const m = /^(20\d{6})_직배\s*\(([^()]+?)\)(?:_(오전|오후))? 발주서\.xlsx$/.exec(filename || '');
@@ -32,15 +32,10 @@ export function vendorEntries(vendor, round = '') {
   const sameRound = round ? entries.filter(s => s.round === round) : [];
   return sameRound.length ? sameRound : entries;
 }
-export function mailProvider(vendor, config = {}) {
-  // 업체별 경로의 단일 연결 지점. 사용자 지시(11-17·11-18, 12-28 재확인): 시간표에 `외부메일` 표시가 있는
-  // 업체는 회사 Outlook으로 보낼 수 없어 Gmail, 나머지는 회사 Outlook이다. 로컬 routes로만 예외를 둔다.
-  if(config.routes && Object.hasOwn(config.routes, vendor)) {
-    const provider = config.routes[vendor];
-    if(!PROVIDERS.includes(provider)) fail('메일 경로는 outlook 또는 gmail만 지원합니다.');
-    return provider;
-  }
-  return vendorEntries(vendor).some(s => /외부메일/.test(s.note || '')) ? 'gmail' : 'outlook';
+export function mailProvider() {
+  // 2026-12-28 결정: 회사 Outlook 관리자 승인이 어려워 모든 업체를 Gmail로 보낸다. 업체별 경로 예외는 두지 않는다.
+  // 예전 원장의 outlook 기록은 화면에서 그대로 읽히지만 새 초안·발송 경로로는 쓰지 않는다.
+  return 'gmail';
 }
 export async function inspectFile(filename, base64, selectedSheet) {
   const identity = fileIdentity(filename);
@@ -102,7 +97,7 @@ export class MailService {
         const parsed = await inspectFile(file.filename, file.base64, file.selectedSheet);
         if(file.selectedSheet) parsed.selectedSheetByUser = true;
         if(parsed.needsSheet) {results.push(parsed); continue;}
-        const provider = mailProvider(parsed.vendor, this.config);
+        const provider = mailProvider();
         const recipient = this.config.vendors?.[parsed.vendor];
         const to = recipient ? address(recipient) : '';
         const testTo = this.config.testRecipient ? address(this.config.testRecipient) : '';
@@ -210,52 +205,11 @@ function gmailUrl(config) {
   if(url.protocol !== 'https:' || url.host !== 'script.google.com' || url.username || url.password || url.search || url.hash || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.pathname) || typeof config.gmail.token !== 'string' || config.gmail.token.length < 32) fail('Gmail 웹앱 설정을 확인하세요.');
   return url;
 }
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function outlookSettings(config) {
-  const o = config.outlook;
-  if(!o || !GUID.test(o.tenantId || '') || !GUID.test(o.clientId || '') || typeof o.clientSecret !== 'string' || o.clientSecret.length < 16) fail('Outlook 연결 설정을 확인하세요.');
-  let mailbox;
-  try {mailbox = address(o.mailbox);} catch {fail('Outlook 발신 사서함 설정을 확인하세요.');}
-  return {tenantId:o.tenantId.toLowerCase(), clientId:o.clientId, clientSecret:o.clientSecret, mailbox};
-}
 export function createTransport(config, fetchImpl = fetch) {
-  const tokenCache = {token:'', expires:0};
-  async function outlookToken(settings) {
-    // 발송 직전 재인증으로 원장 예약 뒤 인증이 실패하지 않도록 5분 이상 남은 토큰만 쓴다.
-    if(tokenCache.token && tokenCache.expires > Date.now() + 300000) return tokenCache.token;
-    let response, result = {};
-    try {
-      // 앱 전용 인증(client credentials). 비밀값은 본문으로만 보내며 리디렉션을 따르지 않는다.
-      response = await fetchImpl(`https://login.microsoftonline.com/${settings.tenantId}/oauth2/v2.0/token`, {method:'POST', redirect:'error',
-        signal:AbortSignal.timeout(30000), headers:{'Content-Type':'application/x-www-form-urlencoded'},
-        body:new URLSearchParams({client_id:settings.clientId, client_secret:settings.clientSecret, scope:'https://graph.microsoft.com/.default', grant_type:'client_credentials'}).toString()});
-      result = await response.json();
-    } catch {fail('Outlook 인증 서버에 연결할 수 없습니다. 발송하지 않았습니다.');}
-    if(!response.ok || typeof result.access_token !== 'string' || !result.access_token) fail('Outlook 인증에 실패했습니다. 앱 등록·관리자 동의·비밀값을 확인하세요. 발송하지 않았습니다.');
-    const lifetime = Number(result.expires_in);
-    if(!Number.isFinite(lifetime) || lifetime <= 300) fail('Outlook 인증 토큰의 유효 시간이 너무 짧습니다. 발송하지 않았습니다.');
-    tokenCache.token = result.access_token;
-    tokenCache.expires = Date.now() + lifetime * 1000;
-    return tokenCache.token;
-  }
-  const transport = async (draft,mode,prepared) => {
+  const transport = async (draft,mode) => {
     if(mode === 'dry-run') return 'DRY_RUN';
     // 이 함수에도 별도 잠금을 두어 호출자가 실수해도 업체 주소로 전송할 수 없다.
     if(config.enableTestSend !== true || address(draft.to) !== address(config.testRecipient)) fail('시험 주소만 허용됩니다.');
-    if(draft.provider === 'outlook') {
-      const settings = outlookSettings(config);
-      // preflight에서 원장 예약 전에 받은 토큰을 그대로 쓴다. 없을 때만(직접 호출) 새로 받는다.
-      const token = prepared?.token || await outlookToken(settings);
-      const response = await fetchImpl(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(settings.mailbox)}/sendMail`, {method:'POST', redirect:'error',
-        signal:AbortSignal.timeout(30000), headers:{Authorization:`Bearer ${token}`, 'Content-Type':'application/json'},
-        body:JSON.stringify({saveToSentItems:true, message:{subject:draft.subject, body:{contentType:'Text', content:draft.body},
-          toRecipients:[{emailAddress:{address:draft.to}}],
-          // 불명 결과를 보낸편지함에서 대조할 수 있도록 원본 해시를 사용자 정의 머리글로 남긴다.
-          internetMessageHeaders:[{name:'X-IMS-Idempotency-Key', value:draft.rawHash}],
-          attachments:[{'@odata.type':'#microsoft.graph.fileAttachment', name:draft.filename, contentType:XLSX_TYPE, contentBytes:draft.base64}]}})});
-      // Graph sendMail은 접수 시 202만 반환한다. 그 밖의 응답은 실제 발송 여부를 알 수 없어 UNKNOWN으로 둔다.
-      return response.status === 202 ? 'ACCEPTED' : 'UNKNOWN';
-    }
     if(draft.provider === 'gmail') {
       const url = gmailUrl(config);
       const signal=AbortSignal.timeout(30000);
@@ -276,7 +230,6 @@ export function createTransport(config, fetchImpl = fetch) {
     fail('지원하지 않는 메일 경로입니다.');
   };
   transport.preflight = async draft => {
-    if(draft?.provider === 'outlook') return {token:await outlookToken(outlookSettings(config))};
     if(draft?.provider === 'gmail') {gmailUrl(config); return {};}
     fail('지원하지 않는 메일 경로입니다.');
   };
