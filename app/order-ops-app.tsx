@@ -272,22 +272,25 @@ const appSections: {
   label: string;
   description: string;
   icon: React.ReactNode;
+  hidden?: true; // 왼쪽 메뉴에서만 숨긴다(사용자 지시 12-28). 화면과 다른 화면의 연결은 남아 있어 지우면 다시 보인다.
 }[] = [
   { id: "ims-mail", label: "IMS 메일 발주", description: "업체별 초안 검토와 시험 발송", icon: <Mail className="h-4 w-4" /> },
   { id: "overview", label: "통합 현황", description: "전체 주문 흐름", icon: <BarChart3 className="h-4 w-4" /> },
   { id: "orders", label: "주문 접수", description: "파일 업로드와 검증", icon: <ListChecks className="h-4 w-4" /> },
-  { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 자동 합치기", icon: <Building2 className="h-4 w-4" /> },
-  { id: "inventory", label: "입출고 등록", description: "명세서 검수 후 마지막 단계", icon: <ClipboardList className="h-4 w-4" /> },
+  { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 자동 합치기", icon: <Building2 className="h-4 w-4" />, hidden: true },
+  { id: "inventory", label: "입출고 등록", description: "명세서 검수 후 마지막 단계", icon: <ClipboardList className="h-4 w-4" />, hidden: true },
   { id: "schedule", label: "시간표", description: "직배 발주 시간표 편집", icon: <CalendarDays className="h-4 w-4" /> },
   { id: "calendar", label: "전체 일정", description: "일정과 기록", icon: <CalendarDays className="h-4 w-4" /> },
-  { id: "channels", label: "채널/ERP", description: "사이트와 ERP 연결", icon: <Building2 className="h-4 w-4" /> },
-  { id: "mapping", label: "상품 매핑", description: "상품명과 코드 정리", icon: <MapIcon className="h-4 w-4" /> },
-  { id: "exceptions", label: "예외 처리", description: "실패와 보류 큐", icon: <FileWarning className="h-4 w-4" /> },
+  { id: "channels", label: "채널/ERP", description: "사이트와 ERP 연결", icon: <Building2 className="h-4 w-4" />, hidden: true },
+  { id: "mapping", label: "상품 매핑", description: "상품명과 코드 정리", icon: <MapIcon className="h-4 w-4" />, hidden: true },
+  { id: "exceptions", label: "예외 처리", description: "실패와 보류 큐", icon: <FileWarning className="h-4 w-4" />, hidden: true },
   { id: "runs", label: "실행 기록", description: "자동화 실행 로그", icon: <History className="h-4 w-4" /> },
   { id: "reports", label: "리포트", description: "성과와 다운로드", icon: <Database className="h-4 w-4" /> },
-  { id: "membership", label: "회원/로그인", description: "가입과 권한", icon: <UserRound className="h-4 w-4" /> },
-  { id: "settings", label: "관리자 설정", description: "승인과 기준값", icon: <Settings className="h-4 w-4" /> },
+  { id: "membership", label: "회원/로그인", description: "가입과 권한", icon: <UserRound className="h-4 w-4" />, hidden: true },
+  { id: "settings", label: "관리자 설정", description: "승인과 기준값", icon: <Settings className="h-4 w-4" />, hidden: true },
 ];
+
+const menuSections = appSections.filter((section) => !section.hidden);
 
 function normalizeHeader(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, "_");
@@ -1761,9 +1764,9 @@ export default function OrderOpsApp() {
     <main className={`ops-shell min-h-screen bg-[#e9ecf1] text-slate-900 ${viewMode === "orders" ? "ops-orders" : ""}`}>
       <aside className="ops-sidebar">
         <div className="flex items-center gap-3 px-3 pb-7 pt-2"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white"><ClipboardList className="h-5 w-5" /></span><span className="text-sm font-bold leading-5">Membership<span className="block text-xs font-medium text-slate-600">주문 운영</span></span></div>
-        <MenuOrderEditor sections={appSections} groups={orderChannelGroups} order={menuOrder} onSaved={setMenuOrder} />
+        <MenuOrderEditor sections={menuSections} groups={orderChannelGroups} order={menuOrder} onSaved={setMenuOrder} />
         <nav className="space-y-1">
-          {mergeMenuOrder(menuOrder.sections, appSections.map(section => section.id)).map(id => appSections.find(section => section.id === id)!).map((section) => <button key={section.id} onClick={() => { setViewMode(section.id); if (section.id === "orders") setShowOrderDetail(false); }} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
+          {mergeMenuOrder(menuOrder.sections, menuSections.map(section => section.id)).map(id => menuSections.find(section => section.id === id)!).map((section) => <button key={section.id} onClick={() => { setViewMode(section.id); if (section.id === "orders") setShowOrderDetail(false); }} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
         </nav>
         <OrderChannelSidebar groupOrder={menuOrder.groups} selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); setShowOrderDetail(false); }} />
         <div className="mt-6 border-t border-[#d5dae1] px-3 pt-4 text-xs leading-5 text-slate-600">아마란스 직접 연동<span className="block text-slate-600">연결 준비 중 · 현재 엑셀 접수 지원</span></div>

@@ -165,7 +165,7 @@ test('주문 목록과 상세는 전체 폭으로 전환하고 새로고침은 �
   assert.match(renderToStaticMarkup(status), /작업 목록 오류/);
 });
 
-test('통합 화면은 업체별 현황판·센터 메뉴를 보존하고 수동 완료·취소 핸들러가 센터 상태도 갱신한다', async () => {
+test('통합 화면은 업체별 현황판을 보이고 센터 메뉴는 숨기며 수동 완료·취소 핸들러가 센터 상태도 갱신한다', async () => {
   const filename = '20261116_가상센터.xlsx', at = '2026-11-17T00:00:00.000Z';
   const model = supplierData.records.find(row => row.supplier === '안앤락').model;
   const book = new ExcelJS.Workbook();
@@ -183,7 +183,7 @@ test('통합 화면은 업체별 현황판·센터 메뉴를 보존하고 수동
   app.saved.push(root.jobs['manual-center']); app.render();
   await app.context.screenActions.loadJobs();
   const html = renderToStaticMarkup(app.render());
-  assert.match(html, /오늘 업체별 발주/); assert.match(html, /센터 발주 대기열/);
+  assert.match(html, /오늘 업체별 발주/); assert.doesNotMatch(html, /센터 발주 대기열/);
   await app.context.screenActions.markVendorOrderDone(app.saved[0]); app.render();
   assert.equal(app.saved[0].status, 'COMPLETED');
   assert.equal(root['center-queue'].entries[entries[0].id].state, 'COMPLETED');
@@ -853,4 +853,24 @@ test('구매 주문발주 양식은 주소를 우편번호·주소로 나누고,
   assert.equal(plain.status, 'READY');
   assert.equal(plain.option, '블루');
   assert.equal(plain.productName, '이동변기 BFMB20');
+});
+
+test('숨긴 메뉴는 왼쪽 메뉴와 순서 편집에서만 빠지고 통합 현황의 연결 화면은 그대로 열린다', async () => {
+  const app = await screen();
+  let editor;
+  app.context.MenuOrderEditor = props => { editor = props; return null; };
+  const nav = () => {
+    const tree = app.render();
+    app.elements(tree).filter(node => node.type === app.context.MenuOrderEditor).forEach(node => node.type(node.props));
+    const menu = app.elements(tree).find(node => node.type === 'nav');
+    return app.elements(menu).filter(node => node.type === 'button').map(node => node.props.children.at(-1));
+  };
+  assert.deepEqual(nav(), ['IMS 메일 발주', '통합 현황', '주문 관리', '시간표', '전체 일정', '실행 기록', '리포트']);
+  assert.deepEqual(Array.from(editor.sections, section => section.id), ['ims-mail', 'overview', 'orders', 'schedule', 'calendar', 'runs', 'reports']);
+  // 숨기기 전에 저장한 순서에 숨긴 메뉴가 들어 있어도 나머지 순서만 따른다.
+  editor.onSaved({ sections: ['overview', 'orders', 'ims-mail', 'center-queue', 'inventory', 'schedule', 'channels', 'settings'], groups: [] });
+  assert.deepEqual(nav(), ['통합 현황', '주문 관리', 'IMS 메일 발주', '시간표', '전체 일정', '실행 기록', '리포트']);
+  app.elements(app.render()).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('통합 현황')).props.onClick();
+  app.elements(app.render()).find(node => node.type === app.context.OverviewPage).props.onOpenCenterQueue();
+  assert.equal(app.elements(app.render()).find(node => node.type === 'h1').props.children, '센터 발주 대기열');
 });
