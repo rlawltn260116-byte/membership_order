@@ -1,6 +1,6 @@
 // 통합 현황의 업체별 발주 현황판. 시간표 순서로 업체 회차를 나열하고 오늘 작업으로 상태를 정한다.
 // 이 모듈은 메일·팩스·카톡을 보내지 않는다. 초안·인쇄본·입력값만 만들고 완료 표시는 사람이 한다.
-import { deliverySchedule, normalizeChannelName } from "./schedule.mjs";
+import { deliverySchedule, archivedSchedule, onScheduleChange, normalizeChannelName } from "./schedule.mjs";
 import { PARTS_ORDER_KIND } from "./order-classification.mjs";
 
 export const BOARD_STATUS = { BEFORE: "BEFORE", IN_PROGRESS: "IN_PROGRESS", DONE: "DONE", NO_ORDER: "NO_ORDER" };
@@ -10,16 +10,18 @@ export const AUTOMATED_B2B_CHANNELS = ["보필", "이로움"];
 const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "AWAITING_REVIEW", "REVIEWED", "SUBMIT_QUEUED"];
 
 export function scheduleKey(entry) {
-  return `${entry.channel}|${entry.orderDeadline ?? "미정"}`;
+  return entry.id || `${entry.channel}|${entry.orderDeadline ?? "미정"}`;
 }
 
 // 시간표 순서(발주마감 오름차순, 같은 시각은 시간표 기재 순서). 마감 미정은 맨 뒤.
-export const boardEntries = deliverySchedule
+export let boardEntries = deliverySchedule
   .map((entry, index) => ({ ...entry, index, key: scheduleKey(entry) }))
   .sort((a, b) => (a.orderDeadline ?? "99:99").localeCompare(b.orderDeadline ?? "99:99") || a.index - b.index);
 
+onScheduleChange(() => { boardEntries = deliverySchedule.map((entry, index) => ({ ...entry, index, key: scheduleKey(entry) })); });
+
 export function findBoardEntry(key) {
-  return boardEntries.find((entry) => entry.key === key) ?? null;
+  return boardEntries.find((entry) => entry.key === key) ?? archivedSchedule.map((entry, index) => ({ ...entry, index, key: scheduleKey(entry) })).find(entry => entry.key === key) ?? null;
 }
 
 const STEPS = {

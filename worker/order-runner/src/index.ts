@@ -1,4 +1,4 @@
-import { preparationDue, reservationProblem, type PreparationReservation } from "../schedule.mjs";
+import { applySchedule, setScheduleFailure, preparationDue, reservationProblem, type PreparationReservation } from "../schedule.mjs";
 import { cert, initializeApp } from "firebase-admin/app";
 import { getDatabase } from "firebase-admin/database";
 import { chromium, type Browser, type Page } from "playwright";
@@ -735,6 +735,9 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
 }
 
 async function runOnce() {
+  try { applySchedule((await database.ref(`${queuePath.includes('/') ? queuePath.slice(0, queuePath.lastIndexOf('/') + 1) : ''}schedule-settings`).get()).val()); }
+  catch { setScheduleFailure(); }
+
   // GitHub 워크플로는 즉시실행기가 넘긴 작업 ID(ORDER_JOB_ID) 하나만 처리한다. 변수가 있으면(빈 값·공백 포함) 원문 그대로
   // 형식을 검사하고, 그 작업이 보필 전용 작업(bofeelOnlyJob)이 아니면 선점하지 않는다.
   // 변수 자체가 없을 때의 최근 100건 처리는 로컬 시험용이며 워크플로는 항상 이 변수를 넘긴다.

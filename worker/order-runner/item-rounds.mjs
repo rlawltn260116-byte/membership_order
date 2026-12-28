@@ -5,7 +5,7 @@ import { deliverySchedule, normalizeChannelName } from './schedule.mjs';
 export const itemRounds = data.rounds;
 export const hasItemRounds = channel => itemRounds.some(round => round.channel === normalizeChannelName(channel));
 const norm = value => String(value ?? '').normalize('NFC').toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, '').replace(/\((?:비유통전환상품|재고소진후미운영|직배출고)\)/g, '');
-const key = entry => `${entry.channel}|${entry.orderDeadline}`;
+const key = entry => (entry.id || `${entry.channel}|${entry.orderDeadline}`);
 export function itemRound(channel, productName, option = '') {
   channel = normalizeChannelName(channel);
   const name = norm(productName), selected = norm(option);

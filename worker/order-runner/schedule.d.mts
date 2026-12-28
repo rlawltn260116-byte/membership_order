@@ -1,5 +1,8 @@
 export type PreparationReservation = { channel: string; method: string; runAt: string; receiptDeadlineAt: string };
 export function normalizeChannelName(value: unknown): string;
+export function applySchedule(value: unknown): import('./schedule-settings.mjs').ScheduleSettings;
+export function setScheduleFailure(): void;
+export function onScheduleChange(listener: () => void): () => void;
 export const deliverySchedule: {channel: string; vendor: string; displayName?: string; round?: string; method: string; statementChannel?: string; orderDeadline: string | null; receiptDeadline: string | null}[];
 export const orderChannelGroups: {title: string; items: string[]}[];
 export function scheduleLabel(channel: string): string;

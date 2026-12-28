@@ -1,4 +1,5 @@
 "use client";
+import { deliverySchedule } from "../worker/order-runner/schedule.mjs";
 
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -72,7 +73,7 @@ export default function ImsMailPage() {
     {drafts.map((d,index)=><article className="space-y-2 rounded-xl border p-3" key={d.id || `${d.filename}-${index}`}>
       <h3 className="break-all font-semibold">{d.filename}</h3>
       {d.error ? <p className="text-red-700">보류: {d.error}</p> : <>
-        <p className="text-sm">{d.vendor} {d.round} · {d.date} · {d.rowCount ?? "미선택"}행 · {d.provider} · 기존 수단: {d.method}</p>
+        <p className="text-sm">{d.vendor} {d.round} · {d.date} · {d.rowCount ?? "미선택"}행 · {d.provider} · 기존 수단: {deliverySchedule.find(entry => entry.vendor === (d.vendor === 'THKC' ? 'THK' : d.vendor) && (!d.round || entry.round === d.round))?.method || '시간표 미확인'}</p>
         <ul className="text-xs text-slate-600">{d.sheets?.map(s=><li key={s.name}>{s.name} · {s.state === "visible" ? "보임" : "숨김"} · {s.rows}행 · {s.headers.join(", ") || "별도 양식"}</li>)}</ul>
         {d.needsSheet ? <label className="block text-sm">처리 시트를 선택하세요<select aria-label={`${d.filename} 처리 시트`} className="mt-1 block rounded border px-2 py-1.5" defaultValue="" disabled={busy} onChange={e=>{
           const file=originals.current.get(d.filename); if(file && e.target.value) void upload([file],e.target.value);

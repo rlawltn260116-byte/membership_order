@@ -8,7 +8,11 @@ import { inspectWorkbook, selectWorksheet, worksheetMatrix, workbookProblem, dup
 import type { Workbook } from "exceljs";
 import WorkbookSheetPicker from "./workbook-sheet-picker";
 
-import { orderChannelGroups, normalizeChannelName, nextPreparation, scheduleLabel } from "../worker/order-runner/schedule.mjs";
+import ScheduleSettingsPage from './schedule-settings-page';
+import MenuOrderEditor, { type MenuOrder } from './menu-order-editor';
+import { loadScheduleSettings, loadMenuOrder } from '../lib/firebase-schedule';
+import { readSchedule, mergeMenuOrder, type ScheduleSettings } from '../worker/order-runner/schedule-settings.mjs';
+import { applySchedule, setScheduleFailure, orderChannelGroups, normalizeChannelName, nextPreparation, scheduleLabel } from "../worker/order-runner/schedule.mjs";
 import { vendorBoard, boardSummary, vendorAction, entryForJob, jobOrderDone, uploadTargetProblem, orderDraft, orderSheetRows, printableOrderHtml, manualDonePatch, manualDoneUndoPatch, manualNoOrderPatch, manualNoOrderUndoPatch, ORDER_SHEET_HEADERS, BOARD_STATUS, BOARD_STATUS_LABEL, kstParts, type BoardEntry, type BoardItem, type VendorNoOrderRecord, type VendorOrderDone } from "../worker/order-runner/vendor-board.mjs";
 import { JOB_STAGES, CHANNEL_FILTERS, jobStage, jobChannelGroup, jobDeadline, preparingMinutes, isSlowPreparing, formatElapsed, groupJobsByStage } from "../worker/order-runner/job-stage.mjs";
 import { rowSections, rowCounts, type RowView } from "../worker/order-runner/row-groups.mjs";
@@ -219,6 +223,7 @@ type CalendarDay = {
 };
 
 type PageMode =
+  | "schedule"
   | "ims-mail"
   | "center-queue"
   | "overview"
@@ -273,6 +278,7 @@ const appSections: {
   { id: "orders", label: "주문 접수", description: "파일 업로드와 검증", icon: <ListChecks className="h-4 w-4" /> },
   { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 자동 합치기", icon: <Building2 className="h-4 w-4" /> },
   { id: "inventory", label: "입출고 등록", description: "명세서 검수 후 마지막 단계", icon: <ClipboardList className="h-4 w-4" /> },
+  { id: "schedule", label: "시간표", description: "직배 발주 시간표 편집", icon: <CalendarDays className="h-4 w-4" /> },
   { id: "calendar", label: "전체 일정", description: "일정과 기록", icon: <CalendarDays className="h-4 w-4" /> },
   { id: "channels", label: "채널/ERP", description: "사이트와 ERP 연결", icon: <Building2 className="h-4 w-4" /> },
   { id: "mapping", label: "상품 매핑", description: "상품명과 코드 정리", icon: <MapIcon className="h-4 w-4" /> },
@@ -1186,7 +1192,7 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
   );
 }
 
-function OrderChannelSidebar({ onSelect, selected }: { onSelect: (channel: string | null) => void; selected: string | null }) {
+function OrderChannelSidebar({ onSelect, selected, groupOrder }: { groupOrder: string[]; onSelect: (channel: string | null) => void; selected: string | null }) {
   return (
     <aside className="mt-5 border-t border-[#d5dae1] px-2 pt-5">
       <div className="border-b border-[#d5dae1] px-2 pb-3">
@@ -1194,7 +1200,7 @@ function OrderChannelSidebar({ onSelect, selected }: { onSelect: (channel: strin
         <button onClick={() => onSelect(null)} className={`mt-3 w-full rounded-lg px-3 py-3 text-left text-sm font-medium ${!selected ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600"}`}>전체 채널</button>
       </div>
       <div className="mt-3 space-y-4">
-        {orderChannelGroups.map((group) => (
+        {mergeMenuOrder(groupOrder, orderChannelGroups.map(group => group.title)).map(title => orderChannelGroups.find(group => group.title === title)!).map((group) => (
           <section key={group.title}>
             <div className="px-2">
               <h3 className="text-sm font-bold text-slate-900">{group.title}</h3>
@@ -1229,6 +1235,26 @@ function OverviewCard({ label, value }: { label: string; value: number }) {
 }
 
 export default function OrderOpsApp() {
+  const [scheduleSettings, setScheduleSettings] = useState<ScheduleSettings>(() => readSchedule(null));
+  const [scheduleError, setScheduleError] = useState('시간표를 불러오는 중입니다.');
+  const [menuOrder, setMenuOrder] = useState<MenuOrder>({ sections: [], groups: [] });
+  const latestScheduleVersion = useRef(0);
+  function scheduleSaved(settings: ScheduleSettings) {
+    if (settings.version < latestScheduleVersion.current) return;
+    latestScheduleVersion.current = settings.version;
+    applySchedule(settings.version === 0 ? null : settings); setScheduleSettings(settings); setScheduleError('');
+  }
+  async function refreshSchedule() {
+    try { scheduleSaved(await loadScheduleSettings()); }
+    catch (error) { setScheduleFailure(); setScheduleError(error instanceof Error ? error.message : '시간표를 읽지 못했습니다.'); }
+  }
+  useEffect(() => {
+    const initial = window.setTimeout(() => void refreshSchedule(), 0);
+    void loadMenuOrder().then(order => setMenuOrder({ sections: order?.sections || [], groups: order?.groups || [] })).catch(() => setMessage('메뉴 순서를 읽지 못했습니다. 기본 순서로 표시합니다.'));
+    const timer = window.setInterval(() => void refreshSchedule(), 15_000);
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const orderListRef = useRef<HTMLElement>(null);
   const orderDetailRef = useRef<HTMLElement>(null);
@@ -1490,6 +1516,7 @@ export default function OrderOpsApp() {
     try {
       const queuedAt = new Date().toISOString();
       if (reserve && process.env.NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING !== "true") throw new Error("현재 학습·준비 모드입니다. 예약 실행은 꺼져 있습니다.");
+      if (reserve && scheduleError) throw new Error('시간표를 먼저 불러온 뒤 예약해 주세요.');
       const reservation = reserve ? nextPreparation(activeJob.sourceSystem) : null;
       if (reserve && !reservation) throw new Error("마감 시각이 없어 예약할 수 없습니다.");
       if (reserve && rows.some((row) => normalizeChannelName(row.sourceSystem) !== normalizeChannelName(activeJob.sourceSystem))) throw new Error("업체별로 주문을 나누어 예약해 주세요.");
@@ -1734,10 +1761,11 @@ export default function OrderOpsApp() {
     <main className={`ops-shell min-h-screen bg-[#e9ecf1] text-slate-900 ${viewMode === "orders" ? "ops-orders" : ""}`}>
       <aside className="ops-sidebar">
         <div className="flex items-center gap-3 px-3 pb-7 pt-2"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white"><ClipboardList className="h-5 w-5" /></span><span className="text-sm font-bold leading-5">Membership<span className="block text-xs font-medium text-slate-600">주문 운영</span></span></div>
+        <MenuOrderEditor sections={appSections} groups={orderChannelGroups} order={menuOrder} onSaved={setMenuOrder} />
         <nav className="space-y-1">
-          {appSections.map((section) => <button key={section.id} onClick={() => { setViewMode(section.id); if (section.id === "orders") setShowOrderDetail(false); }} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
+          {mergeMenuOrder(menuOrder.sections, appSections.map(section => section.id)).map(id => appSections.find(section => section.id === id)!).map((section) => <button key={section.id} onClick={() => { setViewMode(section.id); if (section.id === "orders") setShowOrderDetail(false); }} aria-current={viewMode === section.id ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${viewMode === section.id ? "bg-blue-50 font-bold text-blue-700" : "text-slate-600 hover:bg-slate-100"}`}>{section.icon}{section.id === "orders" ? "주문 관리" : section.label}</button>)}
         </nav>
-        <OrderChannelSidebar selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); setShowOrderDetail(false); }} />
+        <OrderChannelSidebar groupOrder={menuOrder.groups} selected={selectedChannel} onSelect={(channel) => { setSelectedChannel(channel); setViewMode("orders"); setShowOrderDetail(false); }} />
         <div className="mt-6 border-t border-[#d5dae1] px-3 pt-4 text-xs leading-5 text-slate-600">아마란스 직접 연동<span className="block text-slate-600">연결 준비 중 · 현재 엑셀 접수 지원</span></div>
       </aside>
       <div className="ops-content flex min-w-0 flex-col gap-4 p-3 sm:p-4 xl:p-5">
@@ -1754,13 +1782,14 @@ export default function OrderOpsApp() {
             finally { setResumingLogin(false); }
           }}>{loginStop.resumeRequest ? '회사 PC 확인 대기' : '다시 켜기'}</Button>
         </div>}
+        {scheduleError && <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-red-900">{scheduleError} 예약 준비를 보류합니다. <button className="underline" onClick={() => void refreshSchedule()}>다시 불러오기</button></div>}
         <RetentionNotice jobs={jobs} status={retentionStatus} centerQueue={retentionCheck.centerQueue} now={retentionCheck.now} />
         <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3">
             <div>
               <p className="mb-1.5 text-xs font-medium tracking-wide text-slate-600">MEMBERSHIP / OPERATIONS</p>
               <h1 className="text-3xl font-bold tracking-tight">{viewMode === "orders" ? "주문 관리" : appSections.find((section) => section.id === viewMode)?.label}</h1>
-              <p className="mt-2 text-sm text-slate-600">{viewMode === "overview" ? "발주 접수부터 명세서 검수·입출고 등록까지, 전체 업무 흐름을 확인하세요." : viewMode === "inventory" ? "검수한 명세서를 근거로 아마란스에 입고·출고를 등록하는 마지막 단계입니다." : "채널별 주문을 확인하고 검증 결과에 따라 승인하세요."}</p>
+              <p className="mt-2 text-sm text-slate-600">{viewMode === "overview" ? "발주 접수부터 명세서 검수·입출고 등록까지, 전체 업무 흐름을 확인하세요." : viewMode === "inventory" ? "검수한 명세서를 근거로 아마란스에 입고·출고를 등록하는 마지막 단계입니다." : viewMode === "schedule" ? "업체별 발주·접수 마감과 발주 방식을 관리합니다." : "채널별 주문을 확인하고 검증 결과에 따라 승인하세요."}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1803,14 +1832,14 @@ export default function OrderOpsApp() {
 
         <div>
           <div className="min-w-0 space-y-4">
-            {viewMode !== "inventory" ? <section className="ops-metrics grid grid-cols-2 gap-2 md:grid-cols-4">
+            {viewMode !== "inventory" && viewMode !== "schedule" ? <section className="ops-metrics grid grid-cols-2 gap-2 md:grid-cols-4">
               <MetricCard icon={<FileSpreadsheet />} label="전체 주문" value={summary.total} />
               <MetricCard icon={<CheckCircle2 />} label="검증 완료" value={summary.ready} tone="ready" />
               <MetricCard icon={<PauseCircle />} label="확인 필요" value={summary.hold} tone="hold" />
               <MetricCard icon={<AlertCircle />} label="실패" value={summary.failed} tone="failed" />
             </section> : null}
 
-        {viewMode === "overview" ? (
+        {viewMode === "schedule" ? <ScheduleSettingsPage settings={scheduleSettings} jobs={jobs} onSaved={scheduleSaved} reload={() => void refreshSchedule()} unavailable={!!scheduleError} /> : viewMode === "overview" ? (
           <OverviewPage jobs={jobs} noOrders={vendorNoOrders} onOpenJob={(id) => { setViewMode("orders"); void openJob(id); }} onOpenInventory={() => setViewMode("inventory")} onSelectVendor={(key) => { setVendorNotice(""); setVendorDialogKey(key); }} onToggleNoOrder={(item) => { if (item.status === BOARD_STATUS.NO_ORDER) void undoVendorNoOrder(item); else void markVendorNoOrder(item); }} onOpenRuns={() => setViewMode("runs")} onOpenCenterQueue={() => setViewMode("center-queue")} onJobsChanged={() => loadJobs(true)} />
         ) : viewMode === "ims-mail" ? (
           <ImsMailPage />
@@ -1907,7 +1936,7 @@ export default function OrderOpsApp() {
                     클라우드 저장
                   </Button>
                 ) : (
-                  <><Button variant="outline" onClick={() => void queueExecution(true)} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || process.env.NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING !== "true" || !activeJob || !nextPreparation(activeJob.sourceSystem) || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>시간표로 준비 예약 (기본 꺼짐)</Button>
+                  <><Button variant="outline" onClick={() => void queueExecution(true)} disabled={Boolean(scheduleError) || isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || process.env.NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING !== "true" || !activeJob || !nextPreparation(activeJob.sourceSystem) || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>시간표로 준비 예약 (기본 꺼짐)</Button>
                   <Button variant="outline" onClick={() => void queueExecution()} disabled={isPartsOrder(activeJob) || serverPrepareBlocked || Boolean(sheetProblem) || !activeJob || ["QUEUED", "RUNNING", "SUBMIT_QUEUED", "COMPLETED"].includes(activeJob.status) || loading}>
                     <PlayCircle className="h-4 w-4" />
                     {activeJob?.report || activeJob?.lastReport ? "금액 확인 다시 실행" : "금액 확인 실행"}

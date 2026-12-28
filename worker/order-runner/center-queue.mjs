@@ -21,7 +21,7 @@ const channelFor = value => supplierChannel(value) || normalizeChannelName(value
 export function centerDeadline(supplier, now = new Date(), scheduleKey) {
   const channel = supplierChannel(supplier);
   if (hasItemRounds(channel) && !scheduleKey) return { channel: null, label: '회차 확인 필요(표에 없음)', alert: false };
-  const entries = deliverySchedule.filter(entry => entry.channel === channel && entry.method !== '미정' && entry.receiptDeadline && (!scheduleKey || `${entry.channel}|${entry.orderDeadline}` === scheduleKey)).sort((a, b) => a.receiptDeadline.localeCompare(b.receiptDeadline));
+  const entries = deliverySchedule.filter(entry => entry.channel === channel && entry.method !== '미정' && entry.receiptDeadline && (!scheduleKey || (entry.id || `${entry.channel}|${entry.orderDeadline}`) === scheduleKey)).sort((a, b) => a.receiptDeadline.localeCompare(b.receiptDeadline));
   if (!entries.length) return { channel: null, label: '발주 시각·방식 미정', alert: false };
   const first = entries[0];
   const at = new Date(`${koreaDay(now)}T${first.receiptDeadline}:00+09:00`);

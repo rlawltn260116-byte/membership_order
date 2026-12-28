@@ -6,17 +6,17 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { usesHttp, ledgerReservation, bofeelOnlyJob } from '../../worker/order-runner/b2b-orders.mjs';
 import { submissionContent, approvalTimeStatus, approvalHoldReason } from '../../worker/order-runner/order-approval.mjs';
 import { workbookProblem } from '../../worker/order-runner/workbook-policy.mjs';
-import { preparationDue, reservationProblem } from '../../worker/order-runner/schedule.mjs';
+import { applySchedule, setScheduleFailure, preparationDue, reservationProblem } from '../../worker/order-runner/schedule.mjs';
 import { isPartsOrder, PARTS_ORDER_LABEL } from '../../worker/order-runner/order-classification.mjs';
 import { centerReservationProblem, updateJobWithCenters } from '../../worker/order-runner/center-queue.mjs';
 
-export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {}, { retryTransactions = false } = {}) {
+export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {}, { retryTransactions = false, scheduleSettings = null, scheduleReadError = false } = {}) {
   const source = await readFile('worker/order-runner/src/index.ts', 'utf8');
   const ast = ts.createSourceFile('worker.ts', source, ts.ScriptTarget.Latest, true);
   const names = new Set(['claimJob', 'saveWorkerResult', 'reserveSubmission', 'reserveTrustedSubmissionRequest', 'prepareReport', 'runOnce']);
   const snippet = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text)).map(node => node.getText(ast)).join('\n');
   let ledger = [], version = 1;
-  const store = { jobs, 'center-queue': centerQueue };
+  const store = { jobs, 'center-queue': centerQueue, 'schedule-settings': scheduleSettings };
   const callbackErrors = [];
   const value = path => path ? path.split('/').reduce((obj, key) => obj?.[key], store) : store;
   const put = (path, data) => {
@@ -42,7 +42,7 @@ export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {},
     },
     update: async patch => { for (const [key, data] of Object.entries(patch)) put(path + '/' + key, data); },
     push: () => ({ key: randomUUID() }),
-    get: async () => ({ key: path.split('/').at(-1), val: () => structuredClone(value(path) ?? null) }),
+    get: async () => { if (path === 'schedule-settings' && scheduleReadError) throw new Error('가상 시간표 조회 실패'); return { key: path.split('/').at(-1), val: () => structuredClone(value(path) ?? null) }; },
     orderByKey: () => ({ limitToLast: () => ({ get: async () => ({
       numChildren: () => Object.keys(jobs).length,
       forEach: callback => Object.entries(jobs).forEach(([key, job]) => callback({ key, val: () => structuredClone(job) })),
@@ -50,7 +50,7 @@ export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {},
   }) };
   const context = vm.createContext({ process: { env }, Buffer, Date, createHash, randomUUID, timingSafeEqual, database,
     queuePath: 'jobs', workerId: '모의워커', now: () => new Date().toISOString(), usesHttp, bofeelOnlyJob, ledgerReservation,
-    submissionContent, approvalTimeStatus, approvalHoldReason, workbookProblem, preparationDue, reservationProblem, prepareHttpJob, isPartsOrder, PARTS_ORDER_LABEL, centerReservationProblem, updateJobWithCenters,
+    submissionContent, approvalTimeStatus, approvalHoldReason, workbookProblem, applySchedule, setScheduleFailure, preparationDue, reservationProblem, prepareHttpJob, isPartsOrder, PARTS_ORDER_LABEL, centerReservationProblem, updateJobWithCenters,
     console: { log: () => {} }, chromium: { launch: () => { throw new Error('이 시험은 Playwright 실행 금지'); } },
     fetch: async (url, options) => {
       if (!url.startsWith('https://api.github.com/repos/mock/repo/contents/.github/order-submission-ledger.json')) throw new Error('실제 요청 금지');

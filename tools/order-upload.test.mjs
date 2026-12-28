@@ -16,6 +16,7 @@ import { PassThrough, Writable } from 'node:stream';
 import ExcelJS from 'exceljs';
 import * as policy from '../worker/order-runner/workbook-policy.mjs';
 import * as schedule from '../worker/order-runner/schedule.mjs';
+import * as scheduleSettings from '../worker/order-runner/schedule-settings.mjs';
 import * as vendorBoardModule from '../worker/order-runner/vendor-board.mjs';
 import * as jobStageModule from '../worker/order-runner/job-stage.mjs';
 import * as jobSelectionModule from '../worker/order-runner/job-selection.mjs';
@@ -30,7 +31,7 @@ import { prepareHttpJob, runQueueVendor } from '../worker/order-runner/b2b-queue
 import { workerHarness } from './helpers/order-worker-harness.mjs';
 import { dispatcherHarness } from './helpers/order-dispatcher-harness.mjs';
 
-async function screen({ centerQueue, rejectPatch } = {}) {
+async function screen({ centerQueue, rejectPatch, enableScheduling = false } = {}) {
   const source = await readFile('app/order-ops-app.tsx', 'utf8');
   const ast = ts.createSourceFile('screen.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let cursor = 0;
@@ -40,7 +41,7 @@ async function screen({ centerQueue, rejectPatch } = {}) {
     if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: {} }, ...policy, ...schedule, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...recipientRetentionModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
+  const context = { React, ExcelJS, console, window: { crypto: webcrypto }, TextEncoder, process: { env: { NEXT_PUBLIC_ENABLE_ORDER_PREPARATION_SCHEDULING: String(enableScheduling) } }, ...policy, ...schedule, ...scheduleSettings, ...vendorBoardModule, ...jobStageModule, ...jobSelectionModule, ...reviewDisplayModule, ...recipientRetentionModule, ...classification, splitDestination, analyzeDestination, centerOrderContext, DESTINATION_HOLD_REASON, RECIPIENT_MAX_LENGTH, submissionContent, approvalAmountProblem,
     useState: state, useRef: initial => state(() => ({ current: initial }))[0], useMemo: fn => fn(), useEffect: () => {},
     createOrderJob: async value => { const job = { ...value, id: saved.length ? `saved-${saved.length + 1}` : 'saved' }; saved.push(job); return job; },
     listOrderJobs: async () => saved,
@@ -71,7 +72,7 @@ async function screen({ centerQueue, rejectPatch } = {}) {
   let snippet = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join('\n').replaceAll('\r\n', '\n');
   snippet = snippet.replace('export default function OrderOpsApp', 'function OrderOpsApp')
     .replace('const ExcelJS = (await import("exceljs")).default;', '')
-    .replace('  return (\n    <main', '  globalThis.screenActions = { handleFile, saveJob, queueExecution, openJob, loadJobs, reviewWorkerResult, queueFinalSubmission, markVendorOrderDone, undoVendorOrderDone };\n  return (\n    <main');
+    .replace('  return (\n    <main', '  globalThis.screenActions = { handleFile, saveJob, queueExecution, openJob, loadJobs, reviewWorkerResult, queueFinalSubmission, markVendorOrderDone, undoVendorOrderDone, refreshSchedule };\n  return (\n    <main');
   vm.createContext(context);
   vm.runInContext(ts.transpileModule(snippet, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText, context);
   const render = () => { cursor = 0; return context.OrderOpsApp(); };
@@ -95,6 +96,30 @@ async function file(sheets) {
   }
   return new File([await book.xlsx.writeBuffer()], '20261112_직배(보필) 모의.xlsx');
 }
+
+test('예약 기능을 켜도 시간표 첫 조회 전·조회 실패에는 화면을 유지하고 예약을 저장하지 않는다', async () => {
+  const app = await screen({enableScheduling:true}); app.render();
+  const filename='모의.xlsx';
+  app.saved.push({id:'mock-read',filename,sourceSystem:'보필',status:'READY',selectedSheet:'발주',sourceWorkbook:{filename,sheets:[{name:'발주',state:'visible'}]},rows:[{lineNo:2,sourceSheet:'발주',sourceSystem:'보필',productName:'BFSH10',quantity:1,status:'READY'}]});
+  app.elements(app.render()).find(node => node.type === 'button' && React.Children.toArray(node.props.children).includes('주문 관리')).props.onClick();
+  await app.context.screenActions.openJob('mock-read');
+  try {
+    for(const failed of [false,true]) {
+      if(failed) {
+        app.context.loadScheduleSettings = async () => scheduleSettings.readSchedule(null);
+        await app.context.screenActions.refreshSchedule();
+        assert.doesNotMatch(renderToStaticMarkup(app.render()), /시간표를 불러오는 중입니다/);
+        app.context.loadScheduleSettings = async () => { throw Error('가상 시간표 조회 실패'); };
+        await app.context.screenActions.refreshSchedule();
+      }
+      const tree=app.render();
+      assert.equal(app.button(tree,'시간표로 준비 예약').props.disabled,true);
+      await app.context.screenActions.queueExecution(true);
+      assert.equal(app.writes.length,0);
+      assert.match(renderToStaticMarkup(app.render()),/시간표를 먼저 불러온 뒤 예약/);
+    }
+  } finally {schedule.applySchedule(null);}
+});
 
 test('주문 목록과 상세는 전체 폭으로 전환하고 새로고침은 목록을 상세로 바꾸지 않는다', async () => {
   const app = await screen();
