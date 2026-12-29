@@ -5,8 +5,8 @@
 docs/ecount-ordering.md "확정 업체별 규칙" 절에 있다. 규칙에 없는 애매한 경우는 추측하지 않고 HOLD다.
 
 입력 행(dict): row_no(원본 행 번호, 중복 불가), recipient, phone, address, model(모델·품번),
-product(품목명), quantity, note(발주서 비고). 수취인은 기존 파이프라인(b2b-destination.mjs 등)이
-이미 정규화한 값을 받는다. 여기서는 앞뒤 공백 제거와 연속 공백 정리만 한다.
+product(품목명), quantity, note(발주서 비고). 수취인은 이카운트 전용 해석(ecount-destination.mjs)이
+이미 확정한 값을 받는다. 여기서는 앞뒤 공백 제거와 연속 공백 정리만 한다.
 """
 from decimal import Decimal, InvalidOperation
 import os
@@ -31,6 +31,13 @@ _UNCLEAR_MARKS = ('아님', '아니', '말고', '취소', '없', '불가', '금�
 _NEGATIVE_MARKS = ('아님', '아니', '말고', '취소', '없', '불가', '금지', '불필요', '제외', '않',
                    '하지마', '마세요', '?', '？')
 _REQUIRED = (('recipient', '수취인'), ('phone', '연락처'), ('address', '주소'))
+# 발주서의 '품목 미지정'은 상품이 아니다. 업체와 상관없이 불완전 행으로 보고 보류한다(2026-12-29).
+UNSPECIFIED_PRODUCT_REASON = '품목 미지정: 상품이 정해지지 않아 처리 방법 확인 전 보류'
+UNSPECIFIED_INSTALL_REASON = '비고에 설치 요청이 있음: 품목·설치 처리 방법 확인 필요'
+
+
+def is_unspecified_product(row):
+    return any('품목미지정' in re.sub(r'\s+', '', row[key]) for key in ('model', 'product'))
 
 
 def _text(value):
@@ -100,7 +107,12 @@ def _normalize_rows(rows):
         if qty is None:
             issue(row_no, '수량이 양의 정수가 아님', False)
         row['quantity'] = qty
-        if missing or qty is None:
+        unspecified = is_unspecified_product(row)
+        if unspecified:
+            issue(row_no, UNSPECIFIED_PRODUCT_REASON, False)
+            if '설치' in row['note']:
+                issue(row_no, UNSPECIFIED_INSTALL_REASON, False)
+        if missing or qty is None or unspecified:
             dropped.append(row)
             continue
         clean.append(row)

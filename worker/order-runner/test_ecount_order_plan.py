@@ -378,6 +378,44 @@ class ReviewRegressionTest(unittest.TestCase):
                 self.assertEqual(unknown['orders'][0]['status'], 'HOLD')
 
 
+class UnspecifiedProductTest(unittest.TestCase):
+    """'품목 미지정'은 상품이 아니므로 세 업체 모두 불완전 행으로 보류한다."""
+
+    def test_unspecified_product_is_hold_for_every_vendor(self):
+        for vendor in P.VENDORS:
+            for model, product in (('품목 미지정', '품목 미지정'), ('', '품목미지정'), ('품목  미지정', '모의품목')):
+                with self.subTest(vendor=vendor, model=model, product=product):
+                    plan = P.plan_ecount_orders(vendor, [row(1, model=model, product=product)],
+                                                install_contact=FAKE_CONTACT)
+                    self.assertEqual(plan['status'], 'HOLD')
+                    self.assertEqual(plan['orders'], [])
+                    self.assertEqual(plan['unplaced_rows'], [1])
+                    self.assertIn(P.UNSPECIFIED_PRODUCT_REASON, plan['row_issues'][0]['reasons'])
+
+    def test_sebian_install_request_note_adds_reason_and_is_not_courier(self):
+        plan = P.plan_ecount_orders(P.SEBIAN, [row(1, model='품목 미지정', product='품목 미지정',
+                                                   note='현장 상황에 맞춰 설치 요청')], install_contact=FAKE_CONTACT)
+        reasons = plan['row_issues'][0]['reasons']
+        self.assertEqual(reasons, [P.UNSPECIFIED_PRODUCT_REASON, P.UNSPECIFIED_INSTALL_REASON])
+        self.assertFalse([o for o in plan['orders'] if o['header'].get('delivery_type') == '택배'])
+
+    def test_same_customer_other_order_is_held_with_it(self):
+        other = dict(name='모의고객B', phone='모의연락처B', address='모의주소B')
+        for vendor in (P.SEBIAN, P.AME):
+            with self.subTest(vendor=vendor):
+                plan = P.plan_ecount_orders(vendor, [row(1, model='품목 미지정', product='품목 미지정'), row(2),
+                                                     row(3, **other)], install_contact=FAKE_CONTACT)
+                self.assertEqual([o['status'] for o in plan['orders']], ['HOLD', 'PLANNED'])
+                self.assertEqual(plan['orders'][0]['source_rows'], [2])
+        plan = P.plan_ecount_orders(P.MYEONGSEONG, [row(1, model='품목 미지정'), row(2, **other)])
+        self.assertEqual(plan['orders'][0]['status'], 'HOLD')
+
+    def test_similar_text_is_not_unspecified(self):
+        for product in ('미지정 색상 모의품목', '품목 지정 모의품목'):
+            plan = P.plan_ecount_orders(P.AME, [row(1, product=product)])
+            self.assertEqual(plan['status'], 'PLANNED', product)
+
+
 class HistoricalCountsTest(unittest.TestCase):
     """과거 행으로 건수만 집계한다. 개인정보는 출력하지 않는다. 파일이 없으면 건너뛴다."""
     PATH = os.path.join(os.path.dirname(__file__), '..', '..', '.local-analysis', 'direct', 'records.json')
