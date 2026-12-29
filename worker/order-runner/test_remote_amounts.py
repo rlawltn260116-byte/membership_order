@@ -12,6 +12,7 @@ from http_login_draft import LoginError
 from http_queue import run
 from test_http_amounts import eroum_case
 from test_http_queue import eroum_source, product
+from test_eroum_preparation import multi_case
 
 
 def remote_case(fee=0):
@@ -30,7 +31,99 @@ def remote_case(fee=0):
     return s,d,g,source,objects,renders
 
 
+def remote_multi_case(fee=0):
+    """두 상품(옵션 없음 + DA-006 회색) 한 배송지 묶음의 새 도서산간 견적."""
+    s,d,g,source,objects,renders=multi_case()
+    source+='<script src="https://eroumcare.com/js/remote_area_quote.js?v=261218-shared-help"></script>remote_area_quote.refresh();'
+    d.fields=replace(d.fields,'remote_area_fee_seen','')
+    request=dict(path='./ajax.remote_area_quote.php',data={
+        'it_id[]':list(objects),'io_id[]':['','회색'],'io_type[]':['0','0'],'ct_qty[]':['2','3'],
+        'od_b_zip':g['rows'][0]['recipient']['postcode'],'od_b_addr1':g['rows'][0]['recipient']['address'],
+        'od_delivery_type':'delivery1'})
+    for index,r in enumerate(renders):
+        r['requests']=copy.deepcopy(r['requests'])+[copy.deepcopy(request)]
+        r['fields']=replace(r['fields'],'remote_area_fee_seen',str(fee if index else 0))
+    renders[1]['display'].update({'#remote_area_fee':str(fee)+'원','#total_price':str(72+fee)})
+    s.read_amount.side_effect=[7,3,dict(status=True,message='',data=dict(remote_area_fee=fee,region_type='normal'))]
+    return s,d,g,source,objects,renders
+
+
+def legacy_field(case, mode):
+    """12-29 실제 주문서처럼 od_send_cost2 입력칸을 없애거나(absent) 값을 바꾼다. 렌더 결과도 같은 필드 구조로 맞춘다."""
+    s,d,g,source,objects,renders=case
+    def apply(fields):
+        fields=[(k,v) for k,v in fields if k!='od_send_cost2']
+        if mode=='absent':return fields
+        if mode=='duplicate':return fields+[('od_send_cost2','0'),('od_send_cost2','0')]
+        return fields+[('od_send_cost2',mode)]
+    d.fields=apply(d.fields)
+    for r in renders:r['fields']=apply(r['fields'])
+    return s,d,g,source,objects,renders
+
+
 class RemoteAmountTests(unittest.TestCase):
+    def test_real_form_without_legacy_extra_field_is_accepted_single_and_multi(self):
+        # 12-29 실제 simple_order에는 od_send_cost2가 없다. 없으면 통과, 빈 값·0 하나도 통과하며 필드를 새로 만들지 않는다.
+        for name,maker,amounts in (('single',remote_case,dict(settlePrice=15,deliveryCharge=2,installationCharge=3,remoteAreaCharge=0)),
+                                   ('multi',remote_multi_case,dict(settlePrice=72,deliveryCharge=7,installationCharge=3,remoteAreaCharge=0))):
+            for mode in ('absent','','0'):
+                s,d,g,source,objects,renders=legacy_field(maker(),mode)
+                before=sorted(k for k,_ in d.fields)
+                with self.subTest(case=name,mode=mode),patch('http_amounts.render',side_effect=renders) as render:
+                    verify_eroum(s,d,g,source,objects)
+                    self.assertTrue(d.report['submission_ready']);self.assertTrue(d.report['remote_quote_verified'])
+                    self.assertEqual(d.report['amounts'],amounts)
+                    self.assertEqual(sorted(k for k,_ in d.fields),before)
+                    self.assertEqual([v for k,v in d.fields if k=='od_send_cost2'],[] if mode=='absent' else [mode])
+                    self.assertEqual(render.call_count,2);self.assertEqual(s.read_amount.call_count,3)
+
+    def test_nonzero_or_duplicate_legacy_extra_field_holds_before_quote_single_and_multi(self):
+        for name,maker in (('single',remote_case),('multi',remote_multi_case)):
+            for mode in ('3000','duplicate',' 0','00'):
+                s,d,g,source,objects,renders=legacy_field(maker(),mode)
+                with self.subTest(case=name,mode=mode),patch('http_amounts.render',side_effect=renders) as render:
+                    with self.assertRaisesRegex(LoginError,'옛 추가배송비 필드 값 미확인'):verify_eroum(s,d,g,source,objects)
+                    render.assert_not_called();s.read_amount.assert_not_called()
+                    self.assertFalse(d.report['submission_ready']);self.assertNotIn('amounts',d.report)
+
+    def test_absent_legacy_field_with_positive_remote_fee_shows_amounts_then_holds_single_and_multi(self):
+        for name,maker,amounts in (('single',remote_case,dict(settlePrice=3515,deliveryCharge=3502,installationCharge=3,remoteAreaCharge=3500)),
+                                   ('multi',remote_multi_case,dict(settlePrice=3572,deliveryCharge=3507,installationCharge=3,remoteAreaCharge=3500))):
+            s,d,g,source,objects,renders=legacy_field(maker(3500),'absent')
+            with self.subTest(case=name),patch('http_amounts.render',side_effect=renders):
+                with self.assertRaisesRegex(LoginError,'사람 확인'):verify_eroum(s,d,g,source,objects)
+                self.assertFalse(d.report['submission_ready']);self.assertTrue(d.report['totals_match'])
+                self.assertTrue(d.report['additional_fee_hold']);self.assertEqual(d.report['amounts'],amounts)
+                self.assertEqual(one(d.fields,'remote_area_fee_seen'),'')
+                self.assertNotIn('od_send_cost2',[k for k,_ in d.fields])
+
+    def test_run_shows_amounts_for_real_form_without_legacy_field(self):
+        # 실행기 보고(화면 금액 표시) 경로: 필드가 없어도 0원 견적은 READY와 금액, 비영 견적은 금액과 HOLD 사유가 나온다.
+        real=verify_eroum
+        for fee,status in ((0,'READY'),(3500,'HOLD')):
+            def verified(session,draft,group,source,objects,fee=fee):
+                s,d,g,src,objs,renders=legacy_field(remote_case(fee),'absent')
+                draft.fields=d.fields;session.read_amount.side_effect=s.read_amount.side_effect
+                with patch('http_amounts.render',side_effect=renders):real(session,draft,g,src,objs)
+            session=Mock(origin='https://eroumcare.com',created_row=None)
+            session.cart_html='<form name="frmcartlist">장바구니가 비어 있습니다.</form>'
+            session.read_preparation.return_value=eroum_source();session.catalog_object.return_value=product()
+            session.get_cart.return_value=CartSnapshot('eroum',[],[],True)
+            out=io.StringIO()
+            env={'ENABLE_B2B_HTTP_CART':'true','ENABLE_EROUM_HTTP_PREPARE':'true','EROUM_LOGIN_ID':'mock','EROUM_LOGIN_PASSWORD':'mock'}
+            with self.subTest(fee=fee),patch('sys.stdout',new=out),patch('http_queue.verify_eroum',side_effect=verified):
+                run('eroum',[remote_case()[2]],env,session_factory=lambda vendor:session)
+                result=json.loads(out.getvalue());detail=result['details'][0]
+                self.assertEqual(detail['status'],status);self.assertFalse(result['submissionReady'])
+                self.assertEqual((detail['settlePrice'],detail['deliveryCharge'],detail['remoteAreaCharge']),(15+fee,2+fee,fee))
+                if fee:self.assertIn('추가 도서산간 배송비',detail['reason'])
+
+    def test_legacy_formula_without_remote_quote_keeps_previous_extra_field_rule(self):
+        # 옛 방식(새 견적 표식 없음)은 바꾸지 않는다: 추가 배송비 0이면 od_send_cost2를 0으로 기록하고 통과한다.
+        s,d,g,source,objects,renders=eroum_case()
+        with patch('http_amounts.render',side_effect=renders):verify_eroum(s,d,g,source,objects)
+        self.assertTrue(d.report['submission_ready']);self.assertEqual(one(d.fields,'od_send_cost2'),'0')
+        self.assertNotIn('remote_quote_verified',d.report)
     def test_zero_fee_matches_server_arithmetic_screen_and_seen_value(self):
         s,d,g,source,objects,renders=remote_case()
         with patch('http_amounts.render',side_effect=renders):verify_eroum(s,d,g,source,objects)

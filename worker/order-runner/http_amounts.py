@@ -239,8 +239,10 @@ def verify_eroum(session, draft, group, source, objects):
     remote = 'remote_area_quote.refresh();' in source
     if remote and not remote_script_loaded(source):
         raise LoginError('도서산간 견적 모듈 주소 변경')
-    if remote and values(fields, 'od_send_cost2') not in ([''], ['0']):
-        # 새 공식은 이 옛 추가배송비 필드를 쓰지 않는다. 0이 아닌 기본값은 의미가 확인될 때까지 보류한다.
+    if remote and values(fields, 'od_send_cost2') not in ([], [''], ['0']):
+        # 새 공식은 이 옛 추가배송비 필드를 쓰지 않는다. 12-29 실제 주문서에는 입력칸 자체가 없고([]),
+        # 인라인 계산은 이름만 읽고 합계에 더하는 줄은 주석이다. 있으면 빈 값·0 하나만 허용하고,
+        # 0이 아닌 값이나 여러 개는 의미가 확인될 때까지 보류한다. 없는 필드를 만들지 않는다.
         raise LoginError('옛 추가배송비 필드 값 미확인')
     render_options = {'remote_source': session.read_remote_script()} if remote else {}
     first = render(source, fields, obj=render_objects, **render_options)
