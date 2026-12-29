@@ -106,7 +106,8 @@ export function mapProduct(vendor, row, search) {
   const colorAlias = value => optionAliases[vendor]?.[item.model]?.[value] ?? value;
   if (explicit && suffix && colorAlias(explicit) !== colorAlias(suffix)) return { status: "HOLD", reason: "품명의 옵션과 별도 옵션 열이 다릅니다." };
   let wanted = explicit || suffix;
-  wanted = optionAliases[vendor]?.[item.model]?.[wanted] ?? wanted;
+  // 연결표 항목의 optionAliases는 사용자가 확인한 발주서 표기→사이트 옵션 대응이다(12-29: SS 회색→다크그레이, LC 와인→옵션 없는 와인 상품).
+  wanted = (wanted && Object.hasOwn(item.optionAliases ?? {}, wanted) ? item.optionAliases[wanted] : undefined) ?? optionAliases[vendor]?.[item.model]?.[wanted] ?? wanted;
   if (vendor === "bofeel") wanted = optionChoice(wanted);
   // 수량 구간은 수량으로 계산하지만 색상 등 사람이 고르는 옵션은 채우지 않는다.
   // 사이트 구간 표기는 `1개 ~ 2개`·`1개-2개`(BOFEEL10)·`100개이상`(공백 없음)이 섞여 있다(12-08 조회).
@@ -114,6 +115,11 @@ export function mapProduct(vendor, row, search) {
   const needsChoice = item.options.some(option => option.name.split(" / ").some(part => part && !quantityTier.test(part)));
   // 보필몰 검색으로 찾은 항목은 사람이 바로 고를 수 있게 사이트 옵션을 사유에 보인다(12-29).
   const siteChoices = item.discovered ? [...new Set(item.options.map(option => optionChoice(option.name)).filter(Boolean))].slice(0, 8).join(", ") : "";
+  // 연결표에 사이트 유일 색상을 명시한 이로움 상품만(12-29 사용자 확정: SPORTY 오렌지) 미기재 색상을 채운다.
+  // 준비 단계(Python)가 사이트 옵션이 그 하나뿐인지 다시 확인하며, 아니면 HOLD한다.
+  const fallback = vendor === "eroum" && !wanted && needsChoice ? item.unspecifiedOption : null;
+  const defaulted = Boolean(fallback?.name && fallback.note && item.options.length === 1 && item.options[0].name === fallback.name);
+  if (defaulted) wanted = fallback.name;
   if (!wanted && needsChoice) {
     const note = item.discovered ? `${item.optionLabel || "옵션"} 미기재 또는 품명의 색상이 사이트 옵션(${siteChoices})과 다름: 사람 검수 필요`
       : `${item.optionLabel || "옵션"} 미기재: 사람 검수 필요`;
@@ -131,7 +137,8 @@ export function mapProduct(vendor, row, search) {
   if (options.length !== 1) return { status: "HOLD", model: item.model, productId: item.it_id ?? item.goodsNo, optionName: wanted,
     reason: "확인된 사이트 옵션 식별자가 없습니다." + (item.discovered ? ` 사이트 옵션: ${siteChoices}` : "") };
   return { status: "READY", model: item.model, productId: item.it_id ?? item.goodsNo,
-    optionName: options[0].name, optionId: options[0].io_id ?? options[0].optionSno };
+    optionName: options[0].name, optionId: options[0].io_id ?? options[0].optionSno,
+    ...(defaulted ? { optionDefaulted: true, reviewNotes: [fallback.note] } : {}) };
 }
 
 

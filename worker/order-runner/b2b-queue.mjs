@@ -236,7 +236,9 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
     if (row) Object.assign(detail, { productId: row.mapping.productId || "", optionName: row.mapping.optionName || (row.mapping.status === "READY" ? "기본 옵션" : "옵션 미확정"),
       quantity: row.quantity, postcodeDecision: row.postcodeDecision, normalizationNotes: row.normalizationNotes ?? [],
       recipientSource: row.recipientSource, centerOrder: row.centerOrder, centerOrderEvidence: row.centerOrderEvidence, orderKind: row.orderKind,
-      supplier: row.supplier, supplierEvidence: row.supplierEvidence });
+      supplier: row.supplier, supplierEvidence: row.supplierEvidence,
+      // 준비 완료 행에도 사이트 유일 색상 적용 같은 특이사항을 남긴다.
+      ...(row.reviewNotes?.length ? { reviewNotes: [...new Set([...(detail.reviewNotes ?? []), ...row.reviewNotes])] } : {}) });
   }
   return { details: details.sort((a, b) => a.lineNo - b.lineNo), canSubmit, ...(preparedRows ? { preparedRows } : {}) };
 }

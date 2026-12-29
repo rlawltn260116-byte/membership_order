@@ -64,6 +64,40 @@ class EroumPreparationTests(unittest.TestCase):
             else: value['options'][0][key] = value_
             with self.subTest(key=key, value=value_), self.assertRaises(LoginError): eroum_option(value, '회색')
 
+    def test_sporty_unspecified_color_is_prepared_only_when_site_has_orange_alone(self):
+        """12-29: 색상 미기재 SPORTY는 사이트 옵션이 오렌지 하나일 때만 담고, 색 추가·품절된 다른 색·오렌지 품절·형식 변경은 보류한다."""
+        from http_queue import check_mapping
+        def sporty_row(defaulted=True):
+            r = row()
+            r['mapping'] = dict(productId='PRO2026012900001', model='SPORTY', optionName='오렌지', optionId='오렌지',
+                                **({'optionDefaulted': True} if defaulted else {}))
+            return r
+        def site(*colors, sold=()):
+            options = [dict(io_id=c, io_type='0', io_use='1', io_price='0', io_sold_out='1' if c in sold else '0',
+                            io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0') for c in colors]
+            return dict(product(), it_id='PRO2026012900001', options=options)
+        def prepare(r, obj):
+            with patch('http_queue.verify_eroum'):
+                return prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=[r]), eroum_source(), {'PRO2026012900001': obj})
+        draft = prepare(sporty_row(), site('오렌지'))
+        self.assertEqual(values(draft.fields, 'io_id[]'), ['오렌지'])
+        for label, obj in (('색상 추가', site('오렌지', '블루')), ('품절된 다른 색', site('오렌지', '블루', sold=('블루',))),
+                           ('오렌지 없음', site('블루')), ('옵션 없음', site()), ('형식 변경', dict(site('오렌지'), options={'io_id': '오렌지'})),
+                           ('오렌지 품절', site('오렌지', sold=('오렌지',)))):
+            with self.subTest(label=label), self.assertRaises(LoginError):
+                prepare(sporty_row(), obj)
+        # 발주서에 오렌지를 적은 행은 사이트 색이 늘어도 기존처럼 그 옵션을 담는다.
+        self.assertEqual(values(prepare(sporty_row(False), site('오렌지', '블루')).fields, 'io_id[]'), ['오렌지'])
+        # 보충 표시는 연결표에 유일 색상을 명시한 상품·같은 옵션에서만 받아들인다.
+        bad = []
+        r = sporty_row(); r['mapping']['optionDefaulted'] = 'true'; bad.append(r)
+        r = row(); r['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색', optionDefaulted=True); bad.append(r)
+        r = row('bofeel'); r['mapping']['optionDefaulted'] = True; bad.append(r)
+        for r in bad:
+            with self.subTest(mapping=r['mapping']), self.assertRaises(LoginError):
+                check_mapping(r.get('vendor', 'bofeel' if r['mapping']['productId'] == '1000000025' else 'eroum'), r)
+        check_mapping('eroum', sporty_row())
+
     def test_catalog_entries_pass_mapping_check_and_field_builder_with_synthetic_objects(self):
         """12-28 연결표의 모든 이로움 상품·옵션이 운영 대조와 상품 필드 생성을 통과하고, 판매 제한은 보류한다."""
         from http_queue import CATALOG, check_mapping
@@ -94,6 +128,35 @@ class EroumPreparationTests(unittest.TestCase):
                                 check_mapping('eroum', dict(r, mapping=mapping))
                             else:
                                 eroum_product_fields(source, bad, product_id=item['it_id'], option_id=option['io_id'])
+
+    def test_user_answers_1229_ss_darkgray_slim_soldout_and_discontinued(self):
+        """12-29 사용자 답변: SS 회색은 사이트 다크그레이 io_id로 담고, SL-0680 품절 색은 보류하며, 취급 중단 항목은 대조를 통과하지 못한다."""
+        from http_queue import CATALOG, check_mapping
+        def mapped(product_id, model, name):
+            r = row(); r['mapping'] = dict(productId=product_id, model=model, optionName=name, optionId=name); return r
+        def site(product_id, *colors, sold=()):
+            options = [dict(io_id=c, io_type='0', io_use='1', io_price='0', io_sold_out='1' if c in sold else '0',
+                            io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0') for c in colors]
+            return dict(product(), it_id=product_id, options=options)
+        def prepare(r, obj):
+            with patch('http_queue.verify_eroum'):
+                return prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=[r]), eroum_source(), {r['mapping']['productId']: obj})
+        ss = mapped('PRO2021022500268', 'SS', '다크그레이')
+        check_mapping('eroum', ss)
+        self.assertEqual(values(prepare(ss, site('PRO2021022500268', '와인', '다크그레이')).fields, 'io_id[]'), ['다크그레이'])
+        # 연결표에 없는 `회색` io_id는 대조에서 보류한다(별칭은 Node 연결 단계에서만 적용).
+        with self.assertRaises(LoginError): check_mapping('eroum', mapped('PRO2021022500268', 'SS', '회색'))
+        slim = mapped('PRO2025042500004', 'SL-0680', '블랙')
+        self.assertEqual(values(prepare(slim, site('PRO2025042500004', '블랙', '레드', sold=('레드',))).fields, 'io_id[]'), ['블랙'])
+        with self.assertRaises(LoginError):
+            prepare(mapped('PRO2025042500004', 'SL-0680', '레드'), site('PRO2025042500004', '블랙', '레드', sold=('레드',)))
+        lc = row(); lc['mapping'] = dict(productId='PRO2024101600001', model='LC', optionName='', optionId='')
+        check_mapping('eroum', lc)
+        self.assertEqual(values(prepare(lc, site('PRO2024101600001')).fields, 'io_id[]'), [''])
+        # 취급 중단 항목은 상품번호가 없고 어떤 대조도 통과하지 못한다.
+        for item in [i for i in CATALOG['eroum'] if i.get('discontinued')]:
+            with self.subTest(model=item['model']), self.assertRaises(LoginError):
+                check_mapping('eroum', dict(row(), mapping=dict(productId=item.get('it_id', ''), model=item['model'], optionName='', optionId='')))
 
     def test_multi_option_group_matches_each_line_server_quotes_and_amount_report(self):
         s,d,g,source,objects,renders = multi_case()

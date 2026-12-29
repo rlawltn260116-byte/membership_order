@@ -49,7 +49,11 @@
           "name": "오렌지",
           "io_id": "오렌지"
         }
-      ]
+      ],
+      "unspecifiedOption": {
+        "name": "오렌지",
+        "note": "SPORTY 색상 미기재: 사이트 유일 색상 오렌지 적용"
+      }
     },
     {
       "model": "SC-2500",
@@ -116,8 +120,15 @@
         {
           "name": "와인",
           "io_id": "와인"
+        },
+        {
+          "name": "다크그레이",
+          "io_id": "다크그레이"
         }
-      ]
+      ],
+      "optionAliases": {
+        "회색": "다크그레이"
+      }
     },
     {
       "model": "NSBS-PC5033",
@@ -227,6 +238,73 @@
           "io_id": ""
         }
       ]
+    },
+    {
+      "model": "LC",
+      "names": [
+        "지팡이 LC"
+      ],
+      "it_id": "PRO2024101600001",
+      "siteName": "LC [와인]",
+      "options": [
+        {
+          "name": "",
+          "io_id": ""
+        }
+      ],
+      "optionAliases": {
+        "와인": ""
+      }
+    },
+    {
+      "model": "SL-0680",
+      "optionLabel": "색상",
+      "names": [
+        "성인용보행기 롤레이터 슬림핏(SL-0680)"
+      ],
+      "it_id": "PRO2025042500004",
+      "siteName": "슬림핏(SL-0680WS)",
+      "options": [
+        {
+          "name": "블랙",
+          "io_id": "블랙"
+        },
+        {
+          "name": "레드",
+          "io_id": "레드"
+        }
+      ]
+    },
+    {
+      "model": "Let's Fly",
+      "supplierSignal": false,
+      "discontinued": true,
+      "holdReason": "이로움 취급 중단 상품",
+      "names": [
+        "성인용보행기 Let's Fly"
+      ],
+      "options": []
+    },
+    {
+      "model": "Let's Move",
+      "supplierSignal": false,
+      "discontinued": true,
+      "holdReason": "이로움 취급 중단 상품",
+      "names": [
+        "성인용보행기 Let's Move"
+      ],
+      "options": []
+    },
+    {
+      "model": "SLT-10",
+      "supplierSignal": false,
+      "discontinued": true,
+      "holdReason": "이로움 취급 중단 상품",
+      "names": [
+        "SLT-10",
+        "성인용보행기 SLT-10"
+      ],
+      "options": []
     }
   ],
   "bofeel": [

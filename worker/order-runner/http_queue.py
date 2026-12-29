@@ -34,6 +34,22 @@ def check_mapping(vendor, row):
         raise LoginError('상품 연결표 대조 실패')
     if type(row['quantity']) is not int or row['quantity'] < 1:
         raise LoginError('주문수량 대조 실패')
+    if 'optionDefaulted' in mapping:
+        # 색상 미기재 보충은 연결표에 사이트 유일 색상을 명시한 이로움 상품에만 허용한다(12-29).
+        fallback = matches[0].get('unspecifiedOption') or {}
+        if (vendor != 'eroum' or mapping['optionDefaulted'] is not True or fallback.get('name') != mapping['optionName'] or
+                [option['name'] for option in matches[0]['options']] != [mapping['optionName']]):
+            raise LoginError('색상 미기재 보충 연결표 대조 실패')
+
+
+def check_sole_site_option(row, obj):
+    """색상 미기재 보충 행은 사이트 옵션이 연결표의 그 색 하나뿐일 때만 담는다. 품절된 다른 색도 늘어난 것으로 본다."""
+    if row['mapping'].get('optionDefaulted') is not True:
+        return
+    options = obj.get('options') if isinstance(obj, dict) else None
+    if (not isinstance(options, list) or len(options) != 1 or not isinstance(options[0], dict) or
+            options[0].get('io_id') != row['mapping']['optionId']):
+        raise LoginError('사이트 색상이 하나가 아니어서 색상 미기재 보충 보류')
 
 
 class QueueSession(PreparationSession):
@@ -194,6 +210,7 @@ def prepare_eroum_group(session, group, source, objects):
     for row in group['rows']:
         check_mapping('eroum', row)
         obj = objects[row['mapping']['productId']]
+        check_sole_site_option(row, obj)
         product_fields += eroum_product_fields(source, obj, product_id=row['mapping']['productId'],
             quantity=row['quantity'], memo=row['recipient']['memo'], option_id=row['mapping']['optionId'])
     recipient = group['rows'][0]['recipient'].copy()

@@ -134,7 +134,23 @@ test('이로움 연결표 확장(12-28)은 다른 업체·미확인 발주처 �
   assert.equal(supplier('성인용보행기 E:CHA(이차) / 실버'), '올비트앤');
   assert.equal(supplier('지팡이 나래-1000 / 블랙'), '안앤락');
   assert.equal(supplier('안전손잡이 BFSH10'), '보필');
-  for (const name of ['안전손잡이 URB-SG001[B]', '안전손잡이 LK-ST200', '욕창예방방석 BLESSON 7', '성인용보행기 롤레이터 슬림핏(SL-0680) / 블랙',
-    '지팡이 BS 부품', '지팡이 SS (사발) 부품'])
+  for (const name of ['안전손잡이 URB-SG001[B]', '안전손잡이 LK-ST200', '욕창예방방석 BLESSON 7', '지팡이 BS 부품', '지팡이 SS (사발) 부품'])
     assert.equal(supplier(name), 'PARTS', name);
+});
+
+test('이로움 사용자 답변(12-29)으로 바뀌는 발주처 판정은 SL-0680 표기와 지팡이 LC 괄호 표기뿐이다', () => {
+  const supplier = (productName, option = '') => { const result = classifyOrderRow({ productName, option }); return result.partsOrder ? 'PARTS' : result.supplier; };
+  // SL-0680은 이로움(티에이치케이컴퍼니) 발주다. 공급가격표 전체는 고치지 않고 연결표 표기로만 판정한다.
+  for (const [name, option] of [['성인용보행기 롤레이터 슬림핏(SL-0680) / 블랙'], ['성인용보행기 롤레이터 슬림핏(SL-0680)', '레드'], ['성인용보행기 롤레이터 슬림핏(SL-0680)']])
+    assert.equal(supplier(name, option), '티에이치케이컴퍼니', name);
+  // `SL-0680WS`로 적힌 행은 답변에서 분명하지 않아 지금 판정(공급가격표: 케어썸)을 유지한다.
+  for (const option of ['블랙', '레드', '블루']) assert.equal(supplier(`성인용보행기 롤레이터 슬림핏(SL-0680WS) / ${option}`), '케어썸', option);
+  // 취급 중단 3종은 판정 근거가 아니어서 지금 판정이 그대로다. 보필 발주서의 SLT-10도 같다.
+  assert.equal(supplier("성인용보행기 Let's Fly", '레드'), '티에이치케이컴퍼니');
+  assert.equal(supplier('성인용보행기 SLT-10 / 블랙'), '티에이치케이컴퍼니');
+  // SS 회색·LC 와인·CD-07은 원래 이로움 판정이다.
+  // `지팡이 LC(와인)`은 이전에 발주처 미정이었고, LC가 사용자 확인 이로움 상품이 되어 이로움으로 바뀐다(3,095개 비교의 유일한 SL-0680 밖 변화).
+  assert.equal(supplier('지팡이 LC(와인)'), '티에이치케이컴퍼니');
+  for (const name of ['지팡이 SS / 회색', '지팡이 LC / 와인', '욕창예방방석 CD-07 / 보장구'])
+    assert.equal(supplier(name), '티에이치케이컴퍼니', name);
 });

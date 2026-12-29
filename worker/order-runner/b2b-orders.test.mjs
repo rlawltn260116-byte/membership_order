@@ -155,11 +155,11 @@ test("이로움 과거 발주 상품은 사이트 상품명·옵션이 정확히
     assert.equal(mapped.productId, productId, productName);
     assert.equal(mapped.optionId, optionId, productName);
   }
-  // 사이트 색상이 하나여도 발주서에 색상이 없으면 기본값을 채우지 않는다.
-  assert.equal(mapProduct("eroum", { productName: "성인용보행기 SPORTY", quantity: 1 }).reason, "색상 미기재: 사람 검수 필요");
-  // 사이트 옵션 표기가 다르거나(회색↔다크그레이), 상품명이 다르거나, 후보가 여럿이거나, 2단 옵션·부품·다른 업체 상품은 연결하지 않는다.
-  assert.equal(mapProduct("eroum", { productName: "지팡이 SS / 회색", quantity: 1 }).reason, "확인된 사이트 옵션 식별자가 없습니다.");
-  for (const productName of ["지팡이 LC / 와인", "성인용보행기 롤레이터 슬림핏(SL-0680) / 블랙", "안전손잡이 URB-SG001[B]",
+  // 12-29 사용자 확정으로 SPORTY만 색상 미기재 시 사이트 유일 색상 오렌지를 채운다(아래 시험 참조).
+  assert.equal(mapProduct("eroum", { productName: "성인용보행기 SPORTY", quantity: 1 }).optionDefaulted, true);
+  // 상품명이 다르거나, 후보가 여럿이거나, 2단 옵션·부품·다른 업체 상품은 연결하지 않는다.
+  // (12-29 사용자 답변으로 SS 회색, LC, SL-0680은 연결하고 Let's Fly·Let's Move·SLT-10은 취급 중단으로 보류한다. 아래 시험 참조.)
+  for (const productName of ["안전손잡이 URB-SG001[B]",
     "수동휠체어 NA-101W (440/블랙)", "미끄럼방지양말 위풋 논슬립 돌돌이 양말 양면 / 네이비(S)", "미끄럼방지양말 위풋 자석 덧신 양면(검정,M)",
     "미끄럼방지양말 YH-202(여성/겨울용)", "욕창예방방석 BLESSON 7", "안전손잡이 LK-ST200", "성인용보행기 Let's Fly / 레드",
     "성인용보행기 Let's Move / 블랙", "성인용보행기 SLT-10 / 블랙", "성인용보행기 E:CHA(이차) / 실버", "지팡이 BS 부품",
@@ -168,11 +168,128 @@ test("이로움 과거 발주 상품은 사이트 상품명·옵션이 정확히
   }
 });
 
+test("SPORTY 색상 미기재만 연결표의 사이트 유일 색상 오렌지로 채우고 나머지는 그대로 보류한다 (12-29)", () => {
+  const note = "SPORTY 색상 미기재: 사이트 유일 색상 오렌지 적용";
+  for (const value of [{ productName: "성인용보행기 SPORTY" }, { productName: "SPORTY" }, { productName: "성인용보행기 SPORTY", option: "  " }]) {
+    const mapped = mapProduct("eroum", { ...value, quantity: 2 });
+    assert.equal(mapped.status, "READY", JSON.stringify(value));
+    assert.equal(mapped.optionId, "오렌지");
+    assert.equal(mapped.optionDefaulted, true);
+    assert.deepEqual(mapped.reviewNotes, [note]);
+  }
+  // 오렌지를 적은 행은 보충 표시 없이 연결한다.
+  for (const value of [{ productName: "성인용보행기 SPORTY / 오렌지" }, { productName: "성인용보행기 SPORTY", option: "오렌지" }, { productName: "성인용보행기 SPORTY(오렌지)" }]) {
+    const mapped = mapProduct("eroum", { ...value, quantity: 1 });
+    assert.equal(mapped.optionId, "오렌지", JSON.stringify(value));
+    assert.equal(mapped.optionDefaulted, undefined);
+    assert.equal(mapped.reviewNotes, undefined);
+  }
+  // 다른 색·읽지 못한 옵션 표기는 색상 없음으로 보지 않고 보류한다.
+  for (const value of [{ productName: "성인용보행기 SPORTY / 블루" }, { productName: "성인용보행기 SPORTY", option: "블루" },
+    { productName: "성인용보행기 SPORTY / 오렌지", option: "블루" }, { productName: "성인용보행기 SPORTY", option: "-" },
+    { productName: "성인용보행기 SPORTY 오렌지" }, { productName: "성인용보행기 SPORTY [오렌지]" }, { productName: "성인용보행기 SPORTY /" }]) {
+    const mapped = mapProduct("eroum", { ...value, quantity: 1 });
+    assert.equal(mapped.status, "HOLD", JSON.stringify(value));
+    assert.equal(mapped.optionDefaulted, undefined);
+  }
+  // 다른 이로움 상품과 보필은 기존 색상 미기재 보류를 유지한다.
+  for (const [vendor, productName] of [["eroum", "미끄럼방지매트리스 DA-006"], ["eroum", "지팡이 BS"], ["eroum", "지팡이 SS"], ["bofeel", "BFMB20"]])
+    assert.equal(mapProduct(vendor, { productName, quantity: 1 }).reason, "색상 미기재: 사람 검수 필요", productName);
+  assert.deepEqual(catalog.eroum.filter(item => item.unspecifiedOption).map(item => item.model), ["SPORTY"]);
+  assert.equal(catalog.bofeel.some(item => item.unspecifiedOption), false);
+  // 연결표에 색이 둘이면(사이트 색상 추가) 보충하지 않는다.
+  const item = catalog.eroum.find(entry => entry.model === "SPORTY");
+  const original = item.options;
+  item.options = [...original, { name: "블루", io_id: "블루" }];
+  try { assert.equal(mapProduct("eroum", { productName: "성인용보행기 SPORTY", quantity: 1 }).reason, "색상 미기재: 사람 검수 필요"); }
+  finally { item.options = original; }
+});
+
+test("SPORTY 색상 보충 행의 중복 방지 키는 오렌지를 적은 같은 행과 같고, 원문 품명과 승인 내용은 보존한다", () => {
+  const base = { sourceSystem: "이로움", lineNo: 2, sourceSheet: "발주", quantity: 1, recipientName: "시험", recipientPhone: "01000000000",
+    zipcode: "04524", address: "시험로 1", addressDetail: "", memo: "", status: "READY" };
+  const value = rows => ({ id: "mock", executionMode: "PREPARE", sourceSystem: "이로움", filename: "20261229_시험.xlsx", selectedSheet: "발주",
+    sourceWorkbook: { filename: "20261229_시험.xlsx", sheets: [{ name: "발주", state: "visible" }] }, rows });
+  const blank = planOrders(value([{ ...base, productName: "성인용보행기 SPORTY" }])).rows[0];
+  const orange = planOrders(value([{ ...base, productName: "성인용보행기 SPORTY / 오렌지" }])).rows[0];
+  assert.equal(blank.status, "READY");
+  assert.equal(blank.sourceKey, orange.sourceKey);
+  assert.deepEqual(blank.reviewNotes, ["SPORTY 색상 미기재: 사이트 유일 색상 오렌지 적용"]);
+  assert.equal(orange.reviewNotes.length, 0);
+  // 승인 내용 증명은 원문 행 칸만 쓴다. 보충 결과는 원문 품명을 바꾸지 않는다.
+  const job = value([{ ...base, productName: "성인용보행기 SPORTY" }]);
+  assert.match(submissionContent(job), /"성인용보행기 SPORTY"/);
+  assert.doesNotMatch(submissionContent(job), /오렌지/);
+  // 같은 배송지에 색상 없음 행과 오렌지 행이 함께 오면 계획은 같은 묶음에 넣고, Python 준비가 중복 상품·옵션으로 보류한다.
+  const both = planOrders(value([{ ...base, productName: "성인용보행기 SPORTY" }, { ...base, lineNo: 3, productName: "성인용보행기 SPORTY / 오렌지" }]));
+  assert.equal(both.groups.length, 1);
+  assert.deepEqual(both.groups[0].rows.map(r => [r.mapping.productId, r.mapping.optionId]), [["PRO2026012900001", "오렌지"], ["PRO2026012900001", "오렌지"]]);
+});
+
+test("이로움 사용자 답변 5건(12-29): SS 회색·LC·SL-0680 연결, 취급 중단 3종 보류, CD-07 보장구 보류", () => {
+  const map = (productName, option = "") => mapProduct("eroum", { productName, option, quantity: 1 });
+  // 1. 지팡이 SS: 발주서 `회색`은 사이트 `다크그레이`다. SS에만 적용한다.
+  for (const [productName, option] of [["지팡이 SS / 회색"], ["지팡이 SS", "회색"], ["지팡이 SS(회색)"], ["지팡이 SS / 다크그레이"]]) {
+    const mapped = map(productName, option);
+    assert.equal(mapped.status, "READY", productName + option);
+    assert.deepEqual([mapped.productId, mapped.optionName, mapped.optionId], ["PRO2021022500268", "다크그레이", "다크그레이"]);
+  }
+  assert.equal(map("지팡이 SS / 와인").optionId, "와인");
+  assert.equal(map("지팡이 SS").reason, "색상 미기재: 사람 검수 필요");
+  for (const productName of ["지팡이 SS / 블루", "지팡이 SS / 그레이"])
+    assert.equal(map(productName).status, "HOLD", productName);
+  for (const productName of ["지팡이 BS / 회색", "지팡이 NS / 다크그레이", "미끄럼방지매트리스 DA-006 / 다크그레이"])
+    assert.notEqual(map(productName).optionId, "다크그레이", productName);
+  assert.equal(map("지팡이 NS / 회색").optionId, "회색");
+  // 2. 지팡이 LC: 사이트 `LC [와인]`(옵션 없음). 색상 없음·와인만 연결하고 다른 색과 부품은 보류한다.
+  for (const [productName, option] of [["지팡이 LC"], ["지팡이 LC / 와인"], ["지팡이 LC", "와인"], ["지팡이 LC(와인)"]]) {
+    const mapped = map(productName, option);
+    assert.equal(mapped.status, "READY", productName + option);
+    assert.deepEqual([mapped.productId, mapped.optionId, mapped.optionDefaulted], ["PRO2024101600001", "", undefined]);
+  }
+  for (const productName of ["지팡이 LC / 블랙", "지팡이 LC / 회색", "지팡이 LC 부품", "지팡이 LC (사발) 부품"])
+    assert.equal(map(productName).status, "HOLD", productName);
+  // 3. SL-0680은 사이트 SL-0680WS이며 이로움 발주다. 사이트 옵션과 같은 색만 연결하고 색상 없음은 보류한다.
+  const slim = "성인용보행기 롤레이터 슬림핏(SL-0680)";
+  for (const [productName, option] of [[`${slim} / 블랙`], [slim, "블랙"], [`${slim}(블랙)`]]) {
+    const mapped = map(productName, option);
+    assert.deepEqual([mapped.status, mapped.productId, mapped.optionId], ["READY", "PRO2025042500004", "블랙"], productName + option);
+  }
+  // 레드는 사이트에 있으나 품절이라 준비 단계(Python)의 품절 검사가 보류한다.
+  assert.equal(map(`${slim} / 레드`).optionId, "레드");
+  assert.equal(map(slim).reason, "색상 미기재: 사람 검수 필요");
+  for (const productName of [`${slim} / 블루`, `${slim} / 검정`, "성인용보행기 롤레이터 슬림핏(SL-0680WS) / 블랙", "SL-0680WS / 블랙"])
+    assert.equal(map(productName).status, "HOLD", productName);
+  // 4. Let's Fly·Let's Move·SLT-10은 이로움 취급 중단. 대체 상품을 연결하지 않는다.
+  for (const productName of ["성인용보행기 Let's Fly / 레드", "성인용보행기 Let's Fly", "성인용보행기 Let's Move / 블랙", "성인용보행기 SLT-10 / 블랙", "SLT-10"]) {
+    const mapped = map(productName);
+    assert.deepEqual([mapped.status, mapped.reason, mapped.productId], ["HOLD", "이로움 취급 중단 상품", undefined], productName);
+  }
+  assert.deepEqual(catalog.eroum.filter(item => item.discontinued).map(item => item.model), ["Let's Fly", "Let's Move", "SLT-10"]);
+  // 취급 중단 항목은 발주처 판정 근거가 아니며, 부품 행은 취급 중단으로 묶지 않는다.
+  assert.ok(catalog.eroum.filter(item => item.discontinued).every(item => item.supplierSignal === false && item.options.length === 0));
+  assert.notEqual(map("성인용보행기 SLT-10 부품").reason, "이로움 취급 중단 상품");
+  // 보필 발주서의 SLT-10은 지금처럼 보필몰로 주문한다(12-21).
+  const bofeelSlt = mapProduct("bofeel", { productName: "성인용보행기 SLT-10 / 블랙", quantity: 1 });
+  assert.deepEqual([bofeelSlt.status, bofeelSlt.productId], ["READY", "1000000574"]);
+  // 5. CD-07은 일반 상품(사용자 확인). `보장구` 표기는 일반 상품에 연결하지 않는다.
+  assert.equal(map("욕창예방방석 CD-07").productId, "PRO2024073000005");
+  for (const [productName, option] of [["욕창예방방석 CD-07 / 보장구"], ["욕창예방방석 CD-07(보장구)"], ["욕창예방방석 CD-07", "보장구"], ["[보장구] CD-07"], ["욕창예방방석 CD-07 보장구"]])
+    assert.equal(map(productName, option).status, "HOLD", productName + option);
+});
+
 test("이로움 연결표는 1단 옵션·고유 상품번호·겹치지 않는 별칭만 담는다", () => {
   const names = catalog.eroum.flatMap(item => item.names);
   assert.equal(new Set(names).size, names.length);
-  assert.equal(new Set(catalog.eroum.map(item => item.it_id)).size, catalog.eroum.length);
+  const linked = catalog.eroum.filter(item => !item.holdReason);
+  assert.equal(new Set(linked.map(item => item.it_id)).size, linked.length);
   for (const item of catalog.eroum) {
+    // 사용자 확인 별칭은 연결표에 있는 사이트 옵션만 가리킨다.
+    for (const target of Object.values(item.optionAliases ?? {})) assert.ok(item.options.some(option => option.name === target), item.model);
+    if (item.holdReason) {
+      assert.ok(!item.it_id && item.options.length === 0 && item.supplierSignal === false, item.model);
+      continue;
+    }
     assert.match(item.it_id, /^PRO\d{13}$/);
     assert.ok(item.siteName && item.model && item.options.length > 0, item.model);
     for (const option of item.options) {

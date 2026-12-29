@@ -120,3 +120,29 @@ test("검색 프로세스는 계정을 자식 환경에만 넘기고 품명 목�
   assert.deepEqual(JSON.parse(captured.input), ["모의 품명 NEO-1"]);
   assert.equal(applySearchResults(["a"], null, tempEnv()).notes.a.includes("검색을 하지 못했습니다"), true);
 });
+
+test("보필 검색은 이로움 행·SPORTY 보충·이로움 취급 중단·보필 SLT-10과 서로 섞이지 않는다 (12-29)", async () => {
+  const env = tempEnv({ ENABLE_B2B_HTTP_CART: "true", ENABLE_EROUM_HTTP_PREPARE: "true", ENABLE_BOFEEL_CATALOG_SEARCH: "true", BOFEEL_LOGIN_ID: "x", BOFEEL_LOGIN_PASSWORD: "y" });
+  // 이로움 작업은 연결표 없음·취급 중단 행이 있어도 보필몰 검색으로 넘기지 않는다.
+  const eroumRows = [row({ sourceSystem: "이로움", productName: "성인용보행기 SPORTY", quantity: 1 }),
+    row({ lineNo: 2, sourceSystem: "이로움", productName: "성인용보행기 SLT-10 / 블랙", quantity: 1, address: "시험로 2" }),
+    row({ lineNo: 3, sourceSystem: "이로움", productName: "미끄럼방지양말 NEO-1 (회색)", quantity: 1, address: "시험로 3" })];
+  const prepared = await prepareHttpJob(job(eroumRows, { sourceSystem: "이로움" }), { env, lookupProducts: () => assert.fail("이로움 행은 보필몰 검색 대상이 아니다"),
+    lookupPostcodes: async () => [], runVendor: async () => ({ details: [], reason: "시험 중단" }) });
+  assert.ok(prepared);
+  // 검색 확장 항목은 허용된 칸만 남기므로 색상 보충·옵션 별칭·보류 표시를 들여올 수 없다.
+  const forged = usableEntries([entry({ unspecifiedOption: { name: "회색 / 1개 ~ 9개", note: "위조" }, optionAliases: { 적색: "회색" } })]);
+  assert.equal(forged.length, 1);
+  assert.equal("unspecifiedOption" in forged[0] || "optionAliases" in forged[0] || "holdReason" in forged[0], false);
+  const search = { entries: forged, notes: {} };
+  assert.equal(mapProduct("bofeel", { productName: "NEO-1", quantity: 3 }, search).optionDefaulted, undefined);
+  assert.equal(mapProduct("bofeel", { productName: "NEO-1", option: "적색", quantity: 3 }, search).status, "HOLD");
+  // 보필 발주서의 SLT-10은 검색 확장이 있어도 기본 연결표로 보필몰 주문(12-21)이고, 이로움 SLT-10은 취급 중단 HOLD다.
+  const slt = mapProduct("bofeel", { productName: "성인용보행기 SLT-10 / 블랙", quantity: 1 }, search);
+  assert.deepEqual([slt.status, slt.productId], ["READY", "1000000574"]);
+  assert.equal(usableEntries([entry({ names: ["성인용보행기 SLT-10"], goodsNo: "1000009997", options: [{ name: "블랙", optionSno: "90020" }] })]).length, 0);
+  assert.equal(mapProduct("eroum", { productName: "성인용보행기 SLT-10 / 블랙", quantity: 1 }, search).reason, "이로움 취급 중단 상품");
+  // SPORTY 보충은 이로움 연결표에서만 일어나고 검색 인자와 무관하다.
+  assert.equal(mapProduct("eroum", { productName: "성인용보행기 SPORTY", quantity: 1 }, search).optionDefaulted, true);
+  assert.equal(catalog.bofeel.some(item => item.unspecifiedOption || item.discontinued), false);
+});

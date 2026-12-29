@@ -73,6 +73,23 @@ test('이로움 옵션·다품목·분할 배송지 계획을 HTTP 준비에 전
   assert(disabled.details.every(d=>d.status==='HOLD'));
 });
 
+test('SPORTY 색상 보충 행은 준비 결과에도 특이사항을 남기고 같은 배송지의 다른 행 판정은 바꾸지 않는다', async () => {
+  const note='SPORTY 색상 미기재: 사이트 유일 색상 오렌지 적용';
+  const value=job({rows:[row(1,{productName:'성인용보행기 SPORTY'}),row(2,{productName:'DA-006 / 회색'})]});
+  const result=await prepareHttpJob(value,{env,runVendor:async(vendor,groups)=>{
+    assert.equal(groups[0].rows[0].mapping.optionDefaulted,true);
+    assert.equal(groups[0].rows[1].mapping.optionDefaulted,undefined);
+    return {submissionReady:false,details:groups.flatMap(g=>g.rows.map(r=>({lineNo:r.lineNo,status:'READY',reason:'합성 준비'})))};
+  }});
+  assert.deepEqual(result.details.map(d=>d.status),['READY','READY']);
+  assert.deepEqual(result.details[0].reviewNotes,[note]);
+  assert.equal(result.details[0].optionName,'오렌지');
+  // 같은 배송지 묶음의 특이사항은 상품명을 앞에 붙여 어느 행 이야기인지 보이게 한다.
+  assert.ok(result.details[1].reviewNotes.every(text=>text.startsWith('SPORTY ')));
+  const held=await prepareHttpJob(job({rows:[row(1,{productName:'성인용보행기 SPORTY / 블루'})]}),{env,runVendor:()=>assert.fail('보류 행은 준비하지 않음')});
+  assert.equal(held.details[0].status,'HOLD');
+});
+
 test('요청 작업 선점도 명시적으로 켠 이로움 PREPARE만 HTTP로 준비하며 제출 대기는 선점하지 않는다', async () => {
   const jobs={ 'mock-job':job() }; let calls=0;
   const worker=await workerHarness(jobs,{...env,ORDER_JOB_ID:'mock-job'},async()=>{
