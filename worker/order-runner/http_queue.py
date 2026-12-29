@@ -17,13 +17,16 @@ from http_preparation import PreparationSession, eroum_product_fields
 from http_submission import submit_prepared, submit_vendor_allowed
 from http_amounts import quote_request, verify_eroum, verify_bofeel
 from bofeel_products import product_fields
+from bofeel_catalog_search import discovered_entries
 
 CATALOG = json.loads((Path(__file__).parent / 'data' / 'b2b-product-map.json').read_text(encoding='utf-8'))
 
 
 def check_mapping(vendor, row):
     mapping = row['mapping']
-    matches = [item for item in CATALOG[vendor] if not item.get('holdReason') and item['model'] == mapping['model'] and
+    # 보필은 보필몰 읽기 전용 검색으로 찾아 로컬에 저장한 연결표 확장도 같은 대조에 쓴다(기본 연결표가 우선, 12-29).
+    items = CATALOG[vendor] + (discovered_entries(os.environ, CATALOG[vendor]) if vendor == 'bofeel' else [])
+    matches = [item for item in items if not item.get('holdReason') and item['model'] == mapping['model'] and
                (item.get('it_id') or item.get('goodsNo')) == mapping['productId'] and
                any(option['name'] == mapping['optionName'] and
                    option.get('io_id', option.get('optionSno')) == mapping['optionId'] for option in item['options'])]

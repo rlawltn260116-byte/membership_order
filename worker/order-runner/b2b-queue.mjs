@@ -3,7 +3,8 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, CREDENTIAL_SECRETS } from "./b2b-http-cart.mjs";
-import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination } from "./b2b-orders.mjs";
+import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch } from "./b2b-orders.mjs";
+import { loadDiscovered, discoveredCatalogPath, searchEnabled, lookupBofeelProducts, applySearchResults } from "./b2b-catalog-search.mjs";
 import { bofeelPostcodeKeyword } from "./bofeel-postcode.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
 import { lookupBofeelPostcodes } from "./b2b-postcode-lookup.mjs";
@@ -52,6 +53,8 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
     try {
       const childEnv = childEnvironment(vendor, env);
       if (vendor === 'eroum') childEnv.ENABLE_EROUM_HTTP_PREPARE = env.ENABLE_EROUM_HTTP_PREPARE;
+      // 보필몰 검색으로 찾은 연결표 확장 파일. 상품 연결 정보만 있고 파이썬이 같은 규칙으로 다시 검증한다.
+      if (vendor === 'bofeel') childEnv.B2B_DISCOVERED_CATALOG = discoveredCatalogPath(env);
       // 제출 모드에서만 부모의 정확한 설정을 전달하며 Python도 업체를 다시 검사한다.
       if (submitMode && env.ENABLE_B2B_HTTP_SUBMIT === "true") {
         childEnv.ENABLE_B2B_HTTP_SUBMIT = env.ENABLE_B2B_HTTP_SUBMIT;
@@ -113,7 +116,29 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
   });
 }
 
-export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, reserveLedger, lockRow, record, readSubmissions } = {}) {
+// 연결표에 없는 보필 품명은 PREPARE에서만 보필몰을 읽기 전용으로 검색해 연결표를 확장한다(12-29).
+// 제출 단계는 검색하지 않고 PREPARE에서 저장한 확장만 읽는다. 후보가 없거나 모호하면 사유와 후보를 HOLD 사유에 붙인다.
+async function withDiscoveredCatalog(job, env, lookupProducts) {
+  if (isPartsOrder(job) || !Array.isArray(job.rows)) return job;
+  let search = { entries: loadDiscovered(env), notes: {} };
+  if (job.executionMode !== "SUBMIT" && searchEnabled(env) && job.rows.length <= 30 && !workbookProblem(job)) {
+    const unmatched = new Set();
+    for (const row of job.rows) {
+      if (!row || typeof row !== "object" || vendorFor(row.sourceSystem || job.sourceSystem) !== "bofeel" || classifyOrderRow(row).partsOrder ||
+          (row.status && row.status !== "READY")) continue;
+      const mapped = mapProduct("bofeel", row, search);
+      if (mapped.status === "HOLD" && mapped.reason.startsWith("상품 연결표와 정확히 일치")) unmatched.add(String(row.productName ?? row["품명"] ?? "").normalize("NFC").replace(/\s+/g, " ").trim());
+    }
+    unmatched.delete("");
+    if (unmatched.size) {
+      const names = [...unmatched].slice(0, 30);
+      search = applySearchResults(names, await lookupProducts(names, { env }), env);
+    }
+  }
+  return withCatalogSearch(job, search);
+}
+
+export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, lookupProducts = lookupBofeelProducts, reserveLedger, lockRow, record, readSubmissions } = {}) {
   let preparedRows;
   // 우편번호 보완은 PREPARE에서만 한다. 결과는 작업 행에 저장되어 내용 승인에 묶인다.
   if (!isPartsOrder(job) && job.executionMode !== "SUBMIT" && env.ENABLE_B2B_HTTP_CART === "true" && !workbookProblem(job) && job.rows?.length <= 30) {
@@ -134,6 +159,7 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
       job = { ...job, rows: preparedRows };
     }
   }
+  job = await withDiscoveredCatalog(job, env, lookupProducts);
   const plan = planOrders(job);
   if (job.executionMode === "SUBMIT") {
     // 재실행 시 기존 결과부터 보존한다. 결과가 하나라도 있으면 자동 이어 제출하지 않는다.

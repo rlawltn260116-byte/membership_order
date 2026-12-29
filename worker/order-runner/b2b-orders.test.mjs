@@ -611,6 +611,39 @@ test("12-08 보필 사이트 조회로 추가한 상품은 구매 주문발주 �
   }
 });
 
+test("12-29 KH-101은 수량 구간 → 색상 순서로 품명·옵션 열의 색상을 사이트 옵션번호에 연결한다", () => {
+  const cases = [
+    // [품명, 옵션 열, 수량, 옵션명, 옵션번호]
+    ["미끄럼방지양말 KH-101 (핑크, 여성용)", "", 60, "1개 ~ 99개 / 분홍색", "4631"],
+    ["미끄럼방지양말 KH-101 (보라, 여성용)", "", 60, "1개 ~ 99개 / 보라색", "4633"],
+    ["미끄럼방지양말 KH-101 (회색, 여성용)", "", 60, "1개 ~ 99개 / 회색", "4632"],
+    ["미끄럼방지양말 KH-101 (베이지, 여성용)", "", 60, "1개 ~ 99개 / 베이지색", "4630"],
+    ["미끄럼방지양말 KH-101 (핑크, 여성용)", "핑크", 120, "100개 이상 / 분홍색", "4635"],
+    ["미끄럼방지양말 KH-101 (보라/핑크/회색/베이지, 여성용)", "보라", 60, "1개 ~ 99개 / 보라색", "4633"],
+    ["미끄럼방지양말 KH-101", "베이지색", 100, "100개 이상 / 베이지색", "4634"],
+    ["KH-101 / 회색", "", 99, "1개 ~ 99개 / 회색", "4632"],
+  ];
+  for (const [productName, option, quantity, optionName, optionId] of cases) {
+    const mapped = mapProduct("bofeel", { productName, option, quantity });
+    assert.equal(mapped.status, "READY", productName + option);
+    assert.deepEqual([mapped.model, mapped.productId, mapped.optionName, mapped.optionId], ["KH-101", "1000000264", optionName, optionId], productName + option);
+  }
+  // 색상이 없거나 사이트에 없는 색, 품명과 다른 옵션 열은 추측하지 않는다.
+  assert.equal(mapProduct("bofeel", { productName: "미끄럼방지양말 KH-101 (보라/핑크/회색/베이지, 여성용)", quantity: 60 }).reason, "색상 미기재: 사람 검수 필요");
+  assert.equal(mapProduct("bofeel", { productName: "미끄럼방지양말 KH-101", option: "검정", quantity: 60 }).reason, "확인된 사이트 옵션 식별자가 없습니다.");
+  assert.equal(mapProduct("bofeel", { productName: "미끄럼방지양말 KH-101 (핑크, 여성용)", option: "보라", quantity: 60 }).reason, "품명의 옵션과 별도 옵션 열이 다릅니다.");
+  assert.equal(mapProduct("bofeel", { productName: "미끄럼방지양말 KH-101 (핑크, 여성용)", quantity: 0 }).status, "HOLD");
+  // 화면의 부산센터 4건(각 60개): 같은 배송지에서도 색상별로 다른 옵션번호로 준비 계획이 READY가 된다.
+  const plan = planOrders(job(["핑크", "보라", "회색", "베이지"].map((color, index) => row({ sourceSystem: "보필", lineNo: index + 1,
+    productName: `미끄럼방지양말 KH-101 (${color}, 여성용)`, quantity: 60 }))));
+  assert.deepEqual(plan.rows.map(r => r.status), ["READY", "READY", "READY", "READY"]);
+  assert.deepEqual(plan.rows.map(r => r.mapping.optionId), ["4631", "4633", "4632", "4630"]);
+  // 같은 배송지·같은 색상이 합쳐져 100개를 넘으면 100개 이상 옵션으로 다시 고른다. 순서가 앞이어도 같다.
+  const merged = planOrders(job([1, 2].map(lineNo => row({ sourceSystem: "보필", lineNo, productName: "미끄럼방지양말 KH-101 (핑크, 여성용)", quantity: 60 }))));
+  assert.deepEqual(merged.rows.map(r => r.mapping.optionName), ["100개 이상 / 분홍색", "100개 이상 / 분홍색"]);
+  assert.deepEqual(merged.rows.map(r => r.mapping.optionId), ["4635", "4635"]);
+});
+
 test("12-08 추가 상품의 색상 누락·불일치·부품·미확인 표기는 추측하지 않고 HOLD한다", () => {
   for (const [productName, option, reason] of [
     ["이동변기 BFMB8", "", "색상 미기재: 사람 검수 필요"],
@@ -624,7 +657,6 @@ test("12-08 추가 상품의 색상 누락·불일치·부품·미확인 표기�
     ["이동변기부품 BFMB4 부품", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
     ["이동변기부품 SAMB 부품", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
     ["목욕의자 BOFEEL8 부품", "", "확인된 사이트 옵션 식별자가 없습니다."],
-    ["미끄럼방지양말 KH-101 (핑크, 여성용)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
     ["미끄럼방지양말 NEO-1 (회색)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
     ["요실금팬티 GHP-03 / 살구 (95)", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],
     ["이동변기 BFMB80 / 브라운", "", "상품 연결표와 정확히 일치하는 품명·모델이 없습니다."],

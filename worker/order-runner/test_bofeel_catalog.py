@@ -83,7 +83,9 @@ class BofeelCatalogTests(unittest.TestCase):
         for product_name, option, quantity in [('이동변기 BFMB8 / 브라운', '', 1), ('이동변기 BFMB4', '브라운', 1),
                                                ('목욕의자 BOFEEL9 / 핑크', '', 3), ('목욕의자 BOFEEL10', '', 5),
                                                ('성인용보행기 BFSC-01', '', 3), ('안전손잡이 BFSH-202', '', 1),
-                                               ('미끄럼방지양말 꿈치-2 (보라, 여성용)', '', 100)]:
+                                               ('미끄럼방지양말 꿈치-2 (보라, 여성용)', '', 100),
+                                               ('미끄럼방지양말 KH-101 (핑크, 여성용)', '', 60), ('미끄럼방지양말 KH-101 (보라, 여성용)', '', 60),
+                                               ('미끄럼방지양말 KH-101 (회색, 여성용)', '', 120), ('미끄럼방지양말 KH-101 (베이지, 여성용)', '', 60)]:
             mapped = node_map(product_name, option, quantity)
             self.assertEqual(mapped['status'], 'READY', product_name)
             value = row('bofeel')
@@ -95,11 +97,52 @@ class BofeelCatalogTests(unittest.TestCase):
             with self.assertRaises(LoginError):
                 check_mapping('bofeel', changed)
 
+    def test_kh101_quantity_first_then_color_selection_uses_site_option_numbers(self):
+        """12-29 KH-101: 첫 선택이 수량 구간(값에 가격 안내가 붙음), 둘째가 색상이다. 사이트 응답 구조를 합성해 대조한다."""
+        source = ('<form id="frmView"><input name="optionFl" value="y"><input name="mode" value="">'
+                  '<input name="cartMode" value=""><input name="set_goods_price" value="10"><input name="mileageFl" value="c">'
+                  '<select name="optionNo_0"><option value="">= 수량할인 선택 =</option>'
+                  '<option value="1개 ~ 99개">1개 ~ 99개</option>'
+                  '<option value="100개 이상 (개당 : 2,540원)">100개 이상 (개당 : 2,540원)</option></select>'
+                  '<select name="optionNo_1"><option value="">= 수량할인을 먼저 선택해 주세요 =</option></select></form>'
+                  '<script id="optionTemplate" type="text/html"><input name="goodsNo[]" value="1000000264">'
+                  '<input name="optionSno[]" value="<%=optionSno%>"><input name="displayOptionkey[]" value="<%=displayOptionkey%>">'
+                  '<input name="goodsPriceSum[]" value="0"><input name="optionPriceSum[]" value="0">'
+                  '<input name="goodsCnt[]" value="1"></script>')
+        colors = ['베이지색', '분홍색', '회색', '보라색']
+        ids = {('1개 ~ 99개', c): 4630 + i for i, c in enumerate(colors)}
+        ids.update({('100개 이상 (개당 : 2,540원)', c): 4634 + i for i, c in enumerate(colors)})
+
+        def option(product_id, selected, mileage):
+            self.assertEqual(product_id, '1000000264')
+            if len(selected) == 1:
+                return dict(nextOption=colors, optionSellFl=['y'] * 4, optionViewFl=['y'] * 4)
+            return dict(optionSno=f'{ids[(selected[0], selected[1])]}||0||0||0')
+        for name, sno, quantity, picked in [('1개 ~ 99개 / 분홍색', '4631', 60, ['1개 ~ 99개', '분홍색']),
+                                            ('100개 이상 / 보라색', '4637', 100, ['100개 이상 (개당 : 2,540원)', '보라색'])]:
+            session = Mock(bofeel_option=Mock(side_effect=option))
+            mapping = dict(productId='1000000264', model='KH-101', optionName=name, optionId=sno)
+            fields = product_fields(session, source, mapping, quantity)
+            self.assertEqual(values(fields, 'goodsNo[]'), ['1000000264'])
+            self.assertEqual(values(fields, 'optionSno[]'), [sno])
+            self.assertEqual(one(fields, 'goodsCnt[]'), str(quantity))
+            self.assertEqual(session.bofeel_option.call_args_list[-1].args[1], picked)
+        mapping = dict(productId='1000000264', model='KH-101', optionName='1개 ~ 99개 / 분홍색', optionId='4631')
+        with self.assertRaises(LoginError):  # 수량이 구간 밖
+            product_fields(Mock(bofeel_option=Mock(side_effect=option)), source, mapping, 100)
+        with self.assertRaises(LoginError):  # 옵션번호가 사이트 응답과 다름
+            product_fields(Mock(bofeel_option=Mock(side_effect=option)), source, dict(mapping, optionId='4632'), 60)
+        with self.assertRaises(LoginError):  # 사이트에 없는 색상
+            product_fields(Mock(bofeel_option=Mock(side_effect=option)), source, dict(mapping, optionName='1개 ~ 99개 / 검정색'), 60)
+        sold_out = lambda *a: dict(nextOption=colors, optionSellFl=['y', 'n', 'y', 'y'], optionViewFl=['y'] * 4)
+        with self.assertRaises(LoginError):
+            product_fields(Mock(bofeel_option=Mock(side_effect=sold_out)), source, mapping, 60)
+
     def test_catalog_keeps_existing_items_first_and_adds_only_site_verified_products(self):
         models = [item['model'] for item in CATALOG['bofeel']]
         self.assertEqual(models[:8], ['BFSH10', 'BFMB20', 'BFMB5', '보필 이동변기 버켓 (버켓, 손잡이, 뚜껑)',
                                       '동행(sk-130)', '장수(sk-120)', 'BOFEEL11', 'BFSC-112'])
-        for absent in ('KH-101', 'GHP-03', 'NEO-1'):
+        for absent in ('GHP-03', 'NEO-1'):
             self.assertFalse(any(absent in name for item in CATALOG['bofeel'] for name in item['names']), absent)
         self.assertFalse(any('부품' in name for item in CATALOG['bofeel'] for name in item['names'] if '변기통' not in name and '버켓' not in name))
 

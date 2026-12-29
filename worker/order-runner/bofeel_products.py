@@ -6,6 +6,10 @@ from http_cart import Document, one, replace, serialize, values
 from http_login_draft import LoginError
 
 
+TIER = re.compile(r'(\d+)개\s*[~-]\s*(\d+)개')
+MINIMUM = re.compile(r'(\d+)개\s*이상')
+
+
 def option_label(value):
     # 수량 구간 뒤의 가격 안내는 상품 옵션 식별에 포함하지 않는다. '( 개당'처럼 괄호 뒤 공백도 있다(BFSC-01).
     return re.sub(r'\s*\(\s*개당\s*:?.*$', '', value).strip()
@@ -18,8 +22,11 @@ def product_fields(session, source, mapping, quantity):
         raise LoginError('구매 불가 상품')
     if not 1 <= quantity <= 1000:
         raise LoginError('장바구니 수량 범위 밖')
-    tier = re.fullmatch(r'(\d+)개\s*[~-]\s*(\d+)개', mapping['optionName'].split(' / ')[-1])
-    minimum = re.fullmatch(r'(\d+)개\s*이상', mapping['optionName'].split(' / ')[-1])
+    # 수량 구간은 옵션명의 맨 뒤(색상 → 수량) 또는 맨 앞(수량 → 색상, KH-101)에 온다.
+    name_parts = mapping['optionName'].split(' / ')
+    tier_part = next((p for p in (name_parts[-1], name_parts[0]) if TIER.fullmatch(p) or MINIMUM.fullmatch(p)), '')
+    tier = TIER.fullmatch(tier_part)
+    minimum = MINIMUM.fullmatch(tier_part)
     if (tier and not int(tier[1]) <= quantity <= int(tier[2])) or (minimum and quantity < int(minimum[1])):
         raise LoginError('합산 수량과 승인 옵션 구간 불일치')
     if one(fields, 'optionFl') == 'n':
@@ -41,11 +48,13 @@ def product_fields(session, source, mapping, quantity):
             parts = mapping['optionName'].split(' / ')
             if len(parts) != 2:
                 raise LoginError('분리 옵션 구조 미확인')
+            # 첫 선택 목록의 값이 옵션명 앞부분과 같을 때만 쓴다. 수량 구간의 값에는 가격 안내가 붙어 있어 안내를 뺀 이름으로 대조한다.
             colors = [o for n in form.all('select') if n.attrs.get('name') == 'optionNo_0' for o in n.all('option')
-                      if o.attrs.get('value') == parts[0] and 'disabled' not in o.attrs]
+                      if o.attrs.get('value') and option_label(o.attrs.get('value')) == parts[0] and 'disabled' not in o.attrs]
             if len(colors) != 1:
                 raise LoginError('현재 색상 선택값 미확인')
-            first = session.bofeel_option(mapping['productId'], [parts[0]], one(fields, 'mileageFl'))
+            first_value = colors[0].attrs['value']
+            first = session.bofeel_option(mapping['productId'], [first_value], one(fields, 'mileageFl'))
             options = first.get('nextOption', [])
             indexes = [i for i, name in enumerate(options) if option_label(name) == parts[1]]
             if len(indexes) != 1:
@@ -57,7 +66,7 @@ def product_fields(session, source, mapping, quantity):
                 stock = str(first.get('stockCnt', [])[idx])
                 if not stock.isdigit() or int(stock) < quantity:
                     raise LoginError('옵션 재고 수량 미확인·부족')
-            second = session.bofeel_option(mapping['productId'], [parts[0], options[idx]], one(fields, 'mileageFl'))
+            second = session.bofeel_option(mapping['productId'], [first_value, options[idx]], one(fields, 'mileageFl'))
             encoded = second.get('optionSno', '')
         values_encoded = encoded.split('||')
         if len(values_encoded) < 2 or values_encoded[0] != mapping['optionId'] or not re.fullmatch(r'\d+(?:\.0+)?', values_encoded[1]):

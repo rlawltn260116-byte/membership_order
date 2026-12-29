@@ -11,18 +11,36 @@ import { resolveBofeelPostcode, withoutRepeatedExtra } from "./bofeel-postcode.m
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
 const norm = (v) => String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
 const tierPattern = /^(\d+)개\s*(?:[~-]\s*(\d+)개|이상)$/;
+// 수량 구간은 사이트 옵션 순서에 따라 맨 뒤(색상 → 수량) 또는 맨 앞(수량 → 색상, KH-101)에 온다.
+const tierPart = name => {
+  const parts = name.split(" / ");
+  return parts.length > 1 && tierPattern.test(parts[0]) ? parts[0] : tierPattern.test(parts.at(-1)) ? parts.at(-1) : undefined;
+};
 const optionChoice = name => {
   const parts = name.split(" / ");
-  return tierPattern.test(parts.at(-1)) ? parts.slice(0, -1).join(" / ") : name;
+  const tier = tierPart(name);
+  if (tier === undefined) return name;
+  return (parts.length > 1 && parts[0] === tier ? parts.slice(1) : parts.slice(0, -1)).join(" / ");
 };
 function quantityOption(item, choice, quantity) {
   return item.options.filter(option => {
-    const tier = option.name.split(" / ").at(-1).match(tierPattern);
+    const tier = tierPart(option.name)?.match(tierPattern);
     return tier && optionChoice(option.name) === choice && Number.isSafeInteger(quantity) &&
       quantity >= Number(tier[1]) && (!tier[2] || quantity <= Number(tier[2]));
   });
 }
-const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운: "파스텔브라운" }, BOFEEL11: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, BOFEEL9: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, "동행(sk-130)": { 그린체크: "체크그린" } } };
+const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운: "파스텔브라운" }, BOFEEL11: { 블루: "파스텔블루", 핑크: "파스텔핑크" }, BOFEEL9: { 블루: "파스텔블루", 핑크: "파스텔핑크" },
+  // KH-101: 사이트 색상명이 `분홍색`처럼 `색`으로 끝난다(12-29 조회). 발주서의 `핑크`·`보라` 표기를 사이트 표기로 바꾼다.
+  "KH-101": { 핑크: "분홍색", 분홍: "분홍색", 보라: "보라색", 베이지: "베이지색", 회색: "회색", 회: "회색" }, "동행(sk-130)": { 그린체크: "체크그린" } } };
+// 연결표에 없는 보필 상품을 보필몰에서 읽기 전용으로 찾은 결과(12-29). 기본 연결표 뒤에 덧붙여 쓰며 기본 연결표가 항상 우선한다.
+// 작업 데이터(Firebase)로는 들어올 수 없도록 직렬화되지 않는 심볼 속성으로만 붙인다. 호출부(prepareHttpJob)가 검증한 값만 넣는다.
+const CATALOG_SEARCH = Symbol("bofeelCatalogSearch");
+export function withCatalogSearch(job, search) {
+  const copy = { ...job };
+  if (search && (search.entries?.length || Object.keys(search.notes ?? {}).length)) Object.defineProperty(copy, CATALOG_SEARCH, { value: search, enumerable: false });
+  return copy;
+}
+const bofeelItems = search => [...(catalog.bofeel ?? []), ...(search?.entries ?? [])];
 export function vendorFor(value) {
   return ({ 이로움: "eroum", THK: "eroum", THKC: "eroum", eroum: "eroum", 보필: "bofeel", bofeel: "bofeel" })[norm(value)] ?? null;
 }
@@ -60,10 +78,10 @@ export function bofeelOnlyJob(job) {
     rows.every(row => row && vendorFor(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem) === "bofeel");
 }
 
-export function mapProduct(vendor, row) {
+export function mapProduct(vendor, row, search) {
   const name = norm(row.productName ?? row["품명"]);
   const matches = [];
-  for (const item of catalog[vendor] ?? []) {
+  for (const item of vendor === "bofeel" ? bofeelItems(search) : catalog[vendor] ?? []) {
     for (const alias of item.names) {
       if (name === alias) matches.push({ item, suffix: "" });
       else if (name.startsWith(alias + " / ")) matches.push({ item, suffix: name.slice(alias.length + 3) });
@@ -73,12 +91,20 @@ export function mapProduct(vendor, row) {
   }
   // 정확한 별칭이 맞으면 짧은 모델 별칭의 접두 일치는 제외한다.
   if (vendor === "bofeel" && matches.some(m => !m.suffix)) matches.splice(0, matches.length, ...matches.filter(m => !m.suffix));
-  if (matches.length !== 1) return { status: "HOLD", reason: "상품 연결표와 정확히 일치하는 품명·모델이 없습니다." };
-  const { item, suffix } = matches[0];
+  if (matches.length !== 1) {
+    // 보필몰 검색으로 후보를 찾았지만 자동 연결하지 못한 경우 그 사유와 후보를 함께 보여 준다.
+    const note = vendor === "bofeel" ? search?.notes?.[name] : undefined;
+    return { status: "HOLD", reason: "상품 연결표와 정확히 일치하는 품명·모델이 없습니다." + (note ? ` 보필몰 검색: ${note}` : "") };
+  }
+  const { item, suffix: nameSuffix } = matches[0];
+  // 품명 괄호 안에 색상이 있는 상품(`KH-101 (핑크, 여성용)`)은 연결표의 aliasOptions가 색상을 정한다.
+  const aliasOption = Object.entries(item.aliasOptions ?? {}).find(([alias]) => name === alias)?.[1] ?? "";
+  const suffix = nameSuffix || aliasOption;
   if (item.holdReason) return { status: "HOLD", model: item.model, productId: item.it_id ?? item.goodsNo,
     reason: item.holdReason, reviewNotes: [item.holdReason] };
   const explicit = norm(row.option);
-  if (explicit && suffix && explicit !== suffix) return { status: "HOLD", reason: "품명의 옵션과 별도 옵션 열이 다릅니다." };
+  const colorAlias = value => optionAliases[vendor]?.[item.model]?.[value] ?? value;
+  if (explicit && suffix && colorAlias(explicit) !== colorAlias(suffix)) return { status: "HOLD", reason: "품명의 옵션과 별도 옵션 열이 다릅니다." };
   let wanted = explicit || suffix;
   wanted = optionAliases[vendor]?.[item.model]?.[wanted] ?? wanted;
   if (vendor === "bofeel") wanted = optionChoice(wanted);
@@ -86,20 +112,24 @@ export function mapProduct(vendor, row) {
   // 사이트 구간 표기는 `1개 ~ 2개`·`1개-2개`(BOFEEL10)·`100개이상`(공백 없음)이 섞여 있다(12-08 조회).
   const quantityTier = /^\d+개\s*(?:[~-]\s*\d+개|이상)$/;
   const needsChoice = item.options.some(option => option.name.split(" / ").some(part => part && !quantityTier.test(part)));
+  // 보필몰 검색으로 찾은 항목은 사람이 바로 고를 수 있게 사이트 옵션을 사유에 보인다(12-29).
+  const siteChoices = item.discovered ? [...new Set(item.options.map(option => optionChoice(option.name)).filter(Boolean))].slice(0, 8).join(", ") : "";
   if (!wanted && needsChoice) {
-    const note = `${item.optionLabel || "옵션"} 미기재: 사람 검수 필요`;
+    const note = item.discovered ? `${item.optionLabel || "옵션"} 미기재 또는 품명의 색상이 사이트 옵션(${siteChoices})과 다름: 사람 검수 필요`
+      : `${item.optionLabel || "옵션"} 미기재: 사람 검수 필요`;
     return { status: "HOLD", model: item.model, productId: item.it_id ?? item.goodsNo, optionName: "", reason: note, reviewNotes: [note] };
   }
   const quantity = Number(row.quantity ?? row["주문수량"]);
   const options = item.options.filter((option) => {
-    if (option.name === wanted && !quantityTier.test(option.name.split(" / ").at(-1))) return true;
-    const parts = option.name.split(" / ");
-    const tier = parts.at(-1).match(/^(\d+)개\s*[~-]\s*(\d+)개$/);
-    const infinite = parts.at(-1).match(/^(\d+)개\s*이상$/);
+    const part = tierPart(option.name);
+    if (option.name === wanted && !part) return true;
+    const tier = part?.match(/^(\d+)개\s*[~-]\s*(\d+)개$/);
+    const infinite = part?.match(/^(\d+)개\s*이상$/);
     return (tier || infinite) && Number.isSafeInteger(quantity) && quantity >= Number((tier || infinite)[1]) && (!tier || quantity <= Number(tier[2])) &&
-      parts.slice(0, -1).join(" / ") === wanted;
+      optionChoice(option.name) === wanted;
   });
-  if (options.length !== 1) return { status: "HOLD", model: item.model, productId: item.it_id ?? item.goodsNo, optionName: wanted, reason: "확인된 사이트 옵션 식별자가 없습니다." };
+  if (options.length !== 1) return { status: "HOLD", model: item.model, productId: item.it_id ?? item.goodsNo, optionName: wanted,
+    reason: "확인된 사이트 옵션 식별자가 없습니다." + (item.discovered ? ` 사이트 옵션: ${siteChoices}` : "") };
   return { status: "READY", model: item.model, productId: item.it_id ?? item.goodsNo,
     optionName: options[0].name, optionId: options[0].io_id ?? options[0].optionSno };
 }
@@ -151,7 +181,7 @@ export function normalizeRow(row, job, index) {
   else if ((!name && !center.centerOrder) || !address || !/^\d{9,11}$/.test(phone)) reason = "수취인·주소·연락처가 불명확합니다.";
   else if (!/^\d{5}$/.test(postcode)) reason = "검증된 우편번호를 입력해야 합니다. 원본 주소에서 추측하지 않습니다.";
   else if (!/^[1-9]\d*$/.test(quantity) || !Number.isSafeInteger(Number(quantity))) reason = "수량은 양의 정수여야 합니다.";
-  const mapped = mapProduct(vendor, row);
+  const mapped = mapProduct(vendor, row, job[CATALOG_SEARCH]);
   if (mapped.status === "HOLD") reason = [reason, mapped.reason].filter(Boolean).join("; ");
   if (postcodeReason) reason = [reason, postcodeReason].filter(Boolean).join("; ");
   if (!name) reason = [center.centerOrder ? center.centerNameReason : "수취인 없음", reason].filter(Boolean).join("; ");
@@ -206,14 +236,14 @@ export function planOrders(job) {
   // 원본 행 식별 해시는 유지하여 중복 방지 원장과의 연결을 바꾸지 않는다.
   const tierGroups = new Map();
   for (const row of rows.filter(row => row.vendor === "bofeel" && row.status === "READY")) {
-    if (!tierPattern.test(row.mapping.optionName.split(" / ").at(-1))) continue;
+    if (tierPart(row.mapping.optionName) === undefined) continue;
     const key = JSON.stringify([destinationKey(row), row.mapping.productId, optionChoice(row.mapping.optionName)]);
     if (!tierGroups.has(key)) tierGroups.set(key, []);
     tierGroups.get(key).push(row);
   }
   for (const members of tierGroups.values()) {
     const first = members[0].mapping;
-    const item = catalog.bofeel.find(item => item.goodsNo === first.productId && item.model === first.model);
+    const item = bofeelItems(job[CATALOG_SEARCH]).find(item => item.goodsNo === first.productId && item.model === first.model);
     const quantity = members.reduce((total, row) => total + row.quantity, 0);
     const options = quantityOption(item, optionChoice(first.optionName), quantity);
     for (const row of members) {
@@ -272,7 +302,7 @@ export function submissionProblem(job, env = process.env, time = Date.now()) {
 }
 
 export function sourceRowKey(vendor, row, job = {}) {
-  return normalizeRow(row, { ...job, sourceSystem: vendor }, 0).sourceKey;
+  return normalizeRow(row, withCatalogSearch({ ...job, sourceSystem: vendor }, job[CATALOG_SEARCH]), 0).sourceKey;
 }
 
 export function publicLedgerRowKey(sourceKey, secret) {
