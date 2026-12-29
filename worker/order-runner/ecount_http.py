@@ -43,11 +43,23 @@ MYEONGSEONG_DELIVERY_FIELDS = {
     'memo': 'ADD_TXT_01',
 }
 # 세비앙: 기존 주문서 20건의 상단 필드 형태(P_DES4 전화 20/20, P_DES5 주소 19/20, P_DES6 장문,
-# P_DES3 값 14종)에서 추정한 매핑이다. 화면 라벨은 확인하지 못했으므로 추정 상태다.
+# P_DES3 값 14종)에서 추정한 매핑이다. 화면 칸 ID(u_memoN, u_txt1, ADD_TXT_0N_T)와 저장 필드의
+# 대응은 모두 추정이며 미검증이다(docs/ecount-ordering.md 3절).
+# delivery_type=택배/설치 선택 기재(u_memo1), install_contact=설치주문 담당자 연락처(ADD_TXT_03_T).
+# 우편번호(ADD_TXT_01_T)와 한도금액/설치가능수량(ADD_TXT_02_T)은 사용자 지시로 항상 비우므로
+# 매핑하지 않는다.
 SEBIAN_DELIVERY_FIELDS = {
     'recipient': 'P_DES3', 'phone': 'P_DES4', 'address': 'P_DES5', 'memo': 'P_DES6',
+    'delivery_type': 'P_DES1', 'install_contact': 'ADD_TXT_03',
 }
-HEADER_DELIVERY_MAPPINGS = (SEBIAN_DELIVERY_FIELDS,)
+# 에이엠이: 이름(상호) u_memo2, 연락처 u_memo3, 주소 u_txt1(여러 줄), 특이사항 u_memo1. 모두 추정·미검증.
+# 세비앙 매핑과 칸 의미가 달라 재사용하면 안 된다.
+AME_DELIVERY_FIELDS = {
+    'recipient': 'P_DES2', 'phone': 'P_DES3', 'address': 'P_DES6', 'memo': 'P_DES1',
+}
+HEADER_DELIVERY_MAPPINGS = (SEBIAN_DELIVERY_FIELDS, AME_DELIVERY_FIELDS)
+BASE_DELIVERY_KEYS = ('recipient', 'phone', 'address', 'memo')
+SEBIAN_DELIVERY_TYPES = ('택배', '설치')
 
 
 class EcountError(Exception):
@@ -291,15 +303,39 @@ def serialize_add_text_dto(order_date, *, master_text=None, detail_text=()):
     return dto
 
 
+def _positive_quantity(quantity):
+    try:
+        qty = Decimal(str(quantity))
+        if isinstance(quantity, bool) or not qty.is_finite() or qty <= 0:
+            raise ValueError()
+    except (InvalidOperation, ValueError, TypeError):
+        raise EcountError('수량 형식 오류') from None
+    return qty
+
+
+def _line_dict(product, qty):
+    if not isinstance(product, dict) or not product.get('PROD_CD'):
+        raise EcountError('초안의 화면·품목 정보 누락')
+    return {'PROD_CD': product['PROD_CD'], 'PROD_DES': product.get('PROD_DES', ''),
+            'SIZE_DES': product.get('SIZE_DES', ''), 'QTY': str(qty)}
+
+
 def create_order_draft(screen_data, product, quantity, *, order_date, due_date,
-                       recipient, phone, address, memo='', delivery_fields=None):
+                       recipient=None, phone=None, address=None, memo='',
+                       delivery_fields=None, extra_fields=None, lines=None):
     """네트워크 없는 검토용 초안. 저장 본문·URL·제출 함수는 만들지 않는다.
 
     배송 필드는 업체별 양식을 확인한 호출자가 명시해야 한다. 금액과 전체 저장
     본문은 미검증이므로 반환 객체를 전송 가능한 요청으로 취급하지 않는다.
+
+    lines를 주면 product·quantity는 무시하고 품목 줄 여러 개를 만든다. 각 줄은
+    {'product', 'quantity'}이며, 행 단위 배송 매핑(명성실버케어)은 줄마다
+    recipient·phone·address·memo를 가진다. 헤더 매핑은 최상위 값을 한 번만 쓴다.
+    extra_fields는 매핑에 있는 추가 헤더 칸(세비앙 택배/설치·설치 담당자 연락처)이다.
     """
     if delivery_fields != MYEONGSEONG_DELIVERY_FIELDS and delivery_fields not in HEADER_DELIVERY_MAPPINGS:
         raise EcountError('검증된 업체별 배송 필드 매핑 필요')
+    header = delivery_fields in HEADER_DELIVERY_MAPPINGS
     for value in (order_date, due_date):
         try:
             if not isinstance(value, str) or not re.fullmatch(r'\d{8}', value):
@@ -308,32 +344,57 @@ def create_order_draft(screen_data, product, quantity, *, order_date, due_date,
         except (ValueError, TypeError):
             raise EcountError('일자 형식 오류') from None
     try:
-        qty = Decimal(str(quantity))
-        if isinstance(quantity, bool) or not qty.is_finite() or qty <= 0:
-            raise ValueError()
-    except (InvalidOperation, ValueError, TypeError):
-        raise EcountError('수량 형식 오류') from None
-    if any(not isinstance(v, str) or not v.strip() for v in (recipient, phone, address)) or not isinstance(memo, str):
-        raise EcountError('신규 배송 정보 누락')
-    try:
         master = screen_data['InitDatas']['ViewData']['Master']
-        if not isinstance(master, dict) or not isinstance(product, dict) or not product.get('PROD_CD'):
+        if not isinstance(master, dict):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         raise EcountError('초안의 화면·품목 정보 누락') from None
-    return {
+    multi = lines is not None
+    if multi:
+        if not isinstance(lines, (list, tuple)) or not lines:
+            raise EcountError('품목 줄 누락')
+        source_lines = list(lines)
+    else:
+        source_lines = [{'product': product, 'quantity': quantity, 'recipient': recipient,
+                         'phone': phone, 'address': address, 'memo': memo}]
+    extra_fields = dict(extra_fields or {})
+    if any(k not in delivery_fields or k in BASE_DELIVERY_KEYS or not isinstance(v, str)
+           for k, v in extra_fields.items()):
+        raise EcountError('미검증 추가 배송 필드')
+    if 'delivery_type' in extra_fields:
+        kind, contact = extra_fields['delivery_type'], extra_fields.get('install_contact', '')
+        if kind not in SEBIAN_DELIVERY_TYPES or (kind == '설치') != bool(contact.strip()):
+            raise EcountError('택배/설치 선택과 설치 담당자 연락처 불일치')
+    out_lines, per_line = [], []
+    for item in source_lines:
+        if not isinstance(item, dict):
+            raise EcountError('품목 줄 형식 오류')
+        out_lines.append(_line_dict(item.get('product'), _positive_quantity(item.get('quantity'))))
+        values = dict(recipient=item.get('recipient'), phone=item.get('phone'),
+                      address=item.get('address'), memo=item.get('memo', ''))
+        if header or not multi:
+            values = dict(recipient=recipient, phone=phone, address=address, memo=memo)
+        if any(not isinstance(values[k], str) or not values[k].strip()
+               for k in ('recipient', 'phone', 'address')) or not isinstance(values['memo'], str):
+            raise EcountError('신규 배송 정보 누락')
+        per_line.append({delivery_fields[k]: v for k, v in values.items()})
+    result = {
         'kind': 'ecount_review_draft', 'submission_ready': False,
         'hold_reasons': ['저장 금지', '전체 저장 본문과 금액·정책 검증 필요'],
         'dates': {'REQ_DATE': order_date, 'TIME_DATE': due_date},
-        'line': {'PROD_CD': product['PROD_CD'], 'PROD_DES': product.get('PROD_DES', ''),
-                 'SIZE_DES': product.get('SIZE_DES', ''), 'QTY': str(qty)},
-        'delivery_target': 'master' if delivery_fields in HEADER_DELIVERY_MAPPINGS else 'detail',
-        'delivery': {delivery_fields[k]: v for k, v in {
-            'recipient': recipient, 'phone': phone, 'address': address, 'memo': memo,
-        }.items()},
+        'line': out_lines[0], 'lines': out_lines,
+        'delivery_target': 'master' if header else 'detail',
         # 수취인 데이터와 거래처 기본 주소를 섞지 않는다. 메모도 원문만 유지한다.
         'address_source': 'new', 'amounts_verified': False,
+        # 화면 칸 ID와 저장 필드의 대응은 추정이다.
+        'save_field_mapping_verified': False,
     }
+    if header:
+        result['delivery'] = {**per_line[0], **{delivery_fields[k]: v for k, v in extra_fields.items()}}
+    elif len(per_line) == 1:
+        result['delivery'] = per_line[0]
+    result['line_delivery'] = per_line if not header else []
+    return result
 
 
 def create_order_review(screen_data, product, quantity, *, order_date, due_date,
@@ -344,7 +405,8 @@ def create_order_review(screen_data, product, quantity, *, order_date, due_date,
         delivery_fields=delivery_fields or MYEONGSEONG_DELIVERY_FIELDS)
     draft['delivery_mapping_verified'] = delivery_fields == MYEONGSEONG_DELIVERY_FIELDS
     if not draft['delivery_mapping_verified']:
-        draft.pop('delivery')
+        draft.pop('delivery', None)
+        draft['line_delivery'] = []
         draft['unmapped_delivery'] = dict(recipient=recipient, phone=phone, address=address, memo=memo)
         draft['hold_reasons'].append('업체 입력 화면의 배송 필드 매핑 미확정')
     return draft
@@ -354,23 +416,34 @@ def draft_save_projection(draft):
     """저장 스크립트와 비교할 일부 필드만 투영한다. 전체 요청·주소·메서드는 만들지 않는다."""
     if draft.get('kind') != 'ecount_review_draft' or draft.get('submission_ready') is not False:
         raise EcountError('검토용 초안 필요')
-    detail = copy.deepcopy(draft['line'])
+    lines = draft.get('lines') or [draft['line']]
     master = copy.deepcopy(draft['dates'])
-    add_text = {}
-    for field, value in draft.get('delivery', {}).items():
-        if draft.get('delivery_target') == 'master':
-            master[field] = value
-        elif field.startswith('ADD_TXT_'):
-            add_text[field] = value
-        else:
-            detail[field.upper()] = value
-    detail['Key'] = {'SER_NO': '1'}
-    dto = serialize_add_text_dto(draft['dates']['REQ_DATE'], detail_text=[('1', add_text)])
+    master_text, details, detail_text = {}, [], []
+    if draft.get('delivery_target') == 'master':
+        for field, value in draft.get('delivery', {}).items():
+            if field.startswith('ADD_TXT_'):
+                master_text[field] = value
+            else:
+                master[field] = value
+    deliveries = draft.get('line_delivery') or [{}] * len(lines)
+    for no, (line, values) in enumerate(zip(lines, deliveries), 1):
+        detail, add_text = copy.deepcopy(line), {}
+        for field, value in values.items():
+            if field.startswith('ADD_TXT_'):
+                add_text[field] = value
+            else:
+                detail[field.upper()] = value
+        detail['Key'] = {'SER_NO': str(no)}
+        details.append(detail)
+        detail_text.append((str(no), add_text))
+    dto = serialize_add_text_dto(draft['dates']['REQ_DATE'], master_text=master_text,
+                                 detail_text=detail_text)
     return {
-        'Master': master, 'Details': [detail], 'AddDto': dto,
+        'Master': master, 'Details': details, 'AddDto': dto,
         'complete': False,
-        'hold_reasons': ['전체 Request·Master·Details 미구현', '금액·세금·업체별 정책 미검증'] +
-                        ([] if 'delivery' in draft else ['배송 필드 미배치']),
+        'hold_reasons': ['전체 Request·Master·Details 미구현', '금액·세금·업체별 정책 미검증',
+                         '화면 칸 ID와 저장 필드 대응 미검증'] +
+                        ([] if 'delivery' in draft or draft.get('line_delivery') else ['배송 필드 미배치']),
     }
 
 
