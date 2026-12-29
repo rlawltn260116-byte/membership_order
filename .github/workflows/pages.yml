@@ -35,6 +35,8 @@ jobs:
       - name: Build static site
         run: npm run build
         env:
+          # 이로움 저장 직후 금액 확인 자동 등록(12-29 사용자 승인). 끄려면 이 줄을 지우고 배포한다. 실제 제출과 무관하다.
+          NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE: 'true'
           NEXT_PUBLIC_FIREBASE_API_KEY: ${{ vars.NEXT_PUBLIC_FIREBASE_API_KEY }}
           NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN }}
       - name: Make project-site asset URLs relative
