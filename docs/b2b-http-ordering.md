@@ -980,3 +980,53 @@ KH-101 연결이 들어간 main(`dfd36dc`)의 연결표와 새 연결표로 공�
 - 보필 발주서의 SLT-10은 기본 연결표 항목이라 검색 확장이 덮어쓰지 못하고, 이로움 SLT-10은 취급 중단 HOLD로 남는다. 시험: `b2b-catalog-search.test.mjs`.
 
 로컬 증거(git 제외): `.orca-routing/tasks/b99aa0ae601f4f91/work/`의 `classify-diff-dfd36dc.json`, `count-dfd36dc.json`, `rule-count-dfd36dc.json`, 시험 로그, `../evidence.json`. 고객정보·계정·응답 본문은 넣지 않았다.
+
+## 이로움 로그인 비밀번호 보관과 연결표에 없는 이로움 상품의 읽기 전용 검색 (2026-12-29)
+
+사용자 요청 "이로움 자동 금액 확인까지 켜고, 보필처럼 상품 검색 기능"의 코드 부분이다. 설치·설정·배포는 이 작업에서 하지 않았고, 이로움 실제 제출 잠금은 그대로다.
+
+### 이로움 비밀번호를 암호화 보관소에
+
+- `EROUM_LOGIN_PASSWORD`를 보관소(`secrets.dpapi`)의 **선택 값**으로 추가했다. 없어도 기존 보관소·감시기·보필 준비는 그대로 동작한다. 보관소가 있으면 평문·상위 환경의 같은 키는 무시한다. `EROUM_LOGIN_ID`는 비밀이 아닌 설정이라 `worker.env`에 둔다.
+- 새 명령 `secret-vault-cli.mjs set-eroum-password`가 이 값 하나만 추가·교체한다(숨김 두 번 입력, 비대화형은 `--stdin`만). 쓰기 전 기존 보관소를 같은 폴더에 암호화된 그대로 백업하고, 쓴 뒤 다시 풀어 다른 값(특히 `B2B_SUBMISSION_LEDGER_KEY`)이 그대로인지 확인하며, 다르면 원본으로 되돌린다. 자세한 절차: `docs/local-pc-secrets-migration.md`.
+- 이로움 준비를 켰는데 로그인 값이 없으면 감시기 로그 `EROUM_LOGIN_SETTINGS_ABSENT`, `verify` 경고, 작업 사유 `업체 로그인 설정이 없습니다: <키 이름>`으로 키 이름만 알린다.
+- 이전 버전 감시기는 모르는 키를 무시하므로 새 보관소를 그대로 읽는다(이전 버전 파일 사본 `test_helpers/secret-vault-previous.mjs`로 시험).
+
+### 연결표에 없는 이로움 상품 검색 (기본 꺼짐)
+
+**대상.** PREPARE 작업의 이로움 행 가운데 발주처가 공급가격표로 이로움(티에이치케이컴퍼니)으로 확정됐고, 부품 주문이 아니며, 연결표에 품명이 없는 행의 **품명만**(최대 30개). 고객정보는 보내지 않는다. 회사 PC 실행기(`prepareHttpJob`)에서만 하며 브라우저·Aside를 쓰지 않는다.
+
+**검색 전에 HOLD(사이트에 묻지 않음).** 취급 중단 상품(Let's Fly, Let's Move, SLT-10 등 연결표 `holdReason`), 세트·부품·부속·호환·보장구·설치·추가옵션·대여 표기, 모델 표기가 없거나 둘 이상인 품명, 기본 연결표 상품의 다른 표기(예: SPORTY 계열)는 검색하지 않고 사유를 남긴다. 모든 품명이 여기서 걸리면 로그인도 하지 않는다.
+
+**요청.** `eroum-catalog-search.mjs`가 `eroum_catalog_search.py`를 실행한다. 이로움 로그인 1회 뒤 운영 준비와 같은 상품 검색 POST(`/shop/ajax.get_item.php`, 상품명·모델·번호 검색)만 보낸다. 요청 사이 1초 이상(`QueueSession`의 경로·메서드 허용 목록 적용), 실행당 검색 8회·모델 8개 한도, 같은 모델은 한 번만 묻는다. 장바구니 담기·주문서·제출은 하지 않는다. 켜면 해당 작업에서 이로움 로그인이 준비 앞에 한 번 더 일어난다(검색 1회 + 준비 1회).
+
+**자동 연결 조건(모두 만족).** 사이트 상품명이 품명의 모델과 정확히 같은 상품이 정확히 1개, 같은 모델의 `[보장구]`·설치 상품이 따로 없음, 판매 구분 `판매`, 설치 상품 아님, 판매 상태 정상·안내 문구 없음, 부품·보조기기 분류 아님, 수량 단위 1, 추가옵션 없음, 1단 선택 옵션(2단 옵션은 HOLD), 판매 중인 옵션이 하나 이상. 품명의 앞부분은 `<모델>` 또는 `<한글 분류> <모델>` 형태여야 하고, 품명에 적힌 옵션(` / 색상`, `(색상)`)은 판매 중인 사이트 옵션과 **글자 그대로** 같아야 한다. 별칭이나 유일 색상 보충(SPORTY 규칙)은 검색 항목에 적용하지 않는다. 그 밖에는 모두 HOLD이며 화면 사유에 `상품 연결표와 정확히 일치하는 품명·모델이 없습니다. 이로움 검색: <사유> 찾은 후보: <상품명(번호)>`(후보 최대 6개)가 붙는다. 검색이 실패하면 `이로움 검색을 하지 못했습니다`가 붙고 재시도하지 않는다.
+
+**저장과 재검증.** 찾은 항목은 보필 검색과 같은 회사 PC 파일(`%USERPROFILE%\.membership-order\b2b-discovered-catalog.json`, `B2B_DISCOVERED_CATALOG`)의 `eroum` 키에 저장한다. 보필 항목(`bofeel` 키)은 보존하고, 보필 저장도 이제 `eroum` 키를 지우지 않는다. 품명·상품번호·옵션명·옵션 식별자·찾은 시각·근거뿐이다. 읽을 때 Node(`eroum-catalog-search.mjs`)와 Python(`eroum_catalog_search.py`, `http_queue.py`의 연결표 대조)이 같은 규칙으로 다시 검증한다(공통 사례 `test_helpers/eroum-catalog-cases.json`). `holdReason`·`discontinued`·`unspecifiedOption`·별칭 필드가 있거나, 기본 연결표의 모델·상품번호·이름과 겹치거나, 취급 중단·세트·보장구 이름이면 버린다. 품명마다 검색이 만드는 모양(`<모델>` 또는 `<한글 분류> <모델>`)인지, 그 모델이 항목 모델과 같은지, 검색 전 보류 규칙(기본 연결표 상품의 다른 표기 포함)에 걸리지 않는지도 다시 본다. 기본 연결표가 항상 우선한다. 검색 결과는 직렬화되지 않는 심볼 속성으로만 계획에 붙어 Firebase 작업 데이터로 들어올 수 없다. 스위치를 끄면 저장된 이로움 항목도 쓰지 않는다.
+
+**스위치.** `ENABLE_EROUM_CATALOG_SEARCH=true`(회사 PC `worker.env`, 기본 꺼짐)이고 `ENABLE_B2B_HTTP_CART=true`·`ENABLE_EROUM_HTTP_PREPARE=true`가 모두 있을 때만 검색·사용한다. 로그인 거절·정지 신호는 기존 규칙을 따른다(같은 실행의 다음 로그인 금지, 감시기 로그인 정지, 정지 신호는 정지 파일 기록). 검색 프로세스가 시간 초과·강제 종료 등으로 결과 없이 끝나면 로그인 요청 뒤였는지 알 수 없으므로 같은 방식으로 정지(`uncertain`)하고 운영자 재개를 기다린다. Python을 시작하지 못한 경우만 정지하지 않는다.
+
+### 과거 이로움 796행 집계(저장 응답, 새 로그인 없음)
+
+- 검색 대상: 품명 12개·19행. 위풋 양말·덧신 10개 품명(11행)은 모델 표기가 없어 검색 전 HOLD, 남은 2개만 검색(요청 2회).
+- `수동휠체어 NA-101W (440/블랙)` 7행: 같은 모델의 `[보장구]` 상품이 따로 있어 HOLD(후보 2개 표시).
+- `미끄럼방지양말 YH-202(여성/겨울용)` 1행: 사이트 상품에 옵션이 없어 품명의 `여성/겨울용`과 같지 않아 HOLD.
+- 자동 연결 0건. 올비트앤 상품(E:CHA)과 부품 주문은 발주처가 이로움이 아니어서 대상이 아니다.
+
+### 적용 순서와 되돌리기
+
+적용(**회사 PC 먼저, 화면 나중**):
+
+1. 이 변경이 `main`에 올라간 뒤 회사 PC 감시기를 멈추고 active 실행이 없는지 확인한다. 로그인 정지 파일은 지우지 않는다.
+2. `npm --prefix worker/order-runner run build` 뒤 `install-local-daemon.ps1`로 설치본을 바꾼다.
+3. `worker.env`에 `EROUM_LOGIN_ID`를 적고 `secret-vault-cli.mjs set-eroum-password`로 비밀번호를 보관소에 넣는다. `worker.env`에 `ENABLE_EROUM_HTTP_PREPARE=true`를 넣는다(`ENABLE_B2B_HTTP_CART=true` 확인). 검색까지 쓰려면 `ENABLE_EROUM_CATALOG_SEARCH=true`도 넣는다. 제출 설정에는 이로움을 넣지 않는다.
+4. `verify`에서 `이로움 준비: 켜짐, 로그인 값 있음`을 확인하고 감시기를 다시 켠 뒤, 이로움 시험 작업 1건을 `PREPARE`로 등록해 금액·사유를 확인한다.
+5. 그다음 운영 페이지의 `NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE=true`를 넣고 배포한다(앞 절 "운영 적용과 되돌리기").
+
+되돌리기(**화면 먼저, 회사 PC 나중**):
+
+1. 운영 페이지의 `NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE`를 끄고 배포한다.
+2. 대기·실행 중인 이로움 작업이 없는지 확인하고 `ENABLE_EROUM_CATALOG_SEARCH`(검색만 끌 때는 이것만), 필요하면 `ENABLE_EROUM_HTTP_PREPARE`를 지운 뒤 감시기를 다시 시작한다. 검색 스위치를 끄면 저장된 이로움 확장 항목은 더 쓰이지 않는다(파일은 남아도 된다).
+3. 코드까지 되돌리면 커밋을 `git revert`하고 재설치한다. 이전 버전도 새 보관소를 읽는다. 이전 버전의 `import`·`register --replace`로 보관소를 다시 만들면 이로움 비밀번호가 빠지므로 다시 올린 뒤 `set-eroum-password`를 한 번 더 실행한다.
+
+시험: `secret-vault.test.mjs`, `eroum-catalog-search.test.mjs`, `test_eroum_catalog_search.py`. 로컬 증거(git 제외): `.orca-routing/tasks/198752af69f94b9d/`.

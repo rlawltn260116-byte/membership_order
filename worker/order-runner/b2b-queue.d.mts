@@ -1,6 +1,7 @@
 export function prepareHttpJob(job: unknown, options?: {
   env?: NodeJS.ProcessEnv;
   lookupProducts?: (names: string[], options?: { env?: NodeJS.ProcessEnv }) => Promise<unknown[] | null>;
+  lookupEroumProducts?: (names: string[], options?: { env?: NodeJS.ProcessEnv }) => Promise<unknown[] | null>;
   readSubmissions?: () => Promise<Record<string, { state?: string; orderNumber?: string; submittedAt?: string }> | null>;
   reserveLedger?: (requestId: string, sourceKey: string | string[]) => Promise<boolean>;
   lockRow?: (lineNo: number) => Promise<boolean>;

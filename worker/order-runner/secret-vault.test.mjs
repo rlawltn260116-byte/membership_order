@@ -31,7 +31,7 @@ function tempHome(withPlaintext = true) {
   const lines = ['# 시험용 설정', 'FIREBASE_DATABASE_URL=https://mock.invalid', 'FIREBASE_QUEUE_PATH=order-ops/jobs', 'BOFEEL_LOGIN_ID=mock-id', 'WORKER_ID=mock-worker'];
   if (withPlaintext) {
     lines.push('FIREBASE_SERVICE_ACCOUNT_FILE=firebase-service-account.json');
-    for (const key of SECRET_KEYS) if (key !== 'FIREBASE_SERVICE_ACCOUNT_JSON') lines.push(`${key}="${fake[key]}"`);
+    for (const key of Object.keys(fake)) if (key !== 'FIREBASE_SERVICE_ACCOUNT_JSON') lines.push(`${key}="${fake[key]}"`);
     writeFileSync(join(dir, 'firebase-service-account.json'), fakeServiceAccount);
   }
   writeFileSync(envFile, lines.join('\r\n') + '\r\n');
@@ -75,7 +75,7 @@ test('값 점검: 누락·서비스 계정 형식·새 입력 길이 규칙', ()
 test('이전 파일: 암호 문구 왕복, 틀린 문구·변조·짧은 문구 거부, 서비스 계정·토큰 제외', () => {
   const text = encryptTransfer(fake, '모의 암호 문구 길게 12');
   for (const value of Object.values(fake)) assert.equal(text.includes(value.slice(0, 12)), false);
-  assert.deepEqual(decryptTransfer(text, '모의 암호 문구 길게 12'), Object.fromEntries(TRANSFER_KEYS.map(key => [key, fake[key]])));
+  assert.deepEqual(decryptTransfer(text, '모의 암호 문구 길게 12'), Object.fromEntries(TRANSFER_KEYS.filter(key => fake[key]).map(key => [key, fake[key]])));
   assert.throws(() => decryptTransfer(text, '다른 암호 문구 길게 12'), /풀 수 없습니다/);
   const outer = JSON.parse(text);
   const tampered = JSON.stringify({ ...outer, header: outer.header.replace('"keys"', '"keyz"') });
@@ -215,7 +215,8 @@ test('실제 Windows CLI: 가져오기→확인→평문 삭제(명시 단계)�
   assert.equal(existsSync(join(home.dir, 'firebase-service-account.json')), false);
   const loaded = loadEnvironmentDetailed(home.envFile, { baseEnv: {} });
   assert.equal(loaded.source, 'vault'); assert.deepEqual(loaded.leftovers, []);
-  for (const key of SECRET_KEYS) assert.equal(loaded.env[key], fake[key]);
+  for (const key of Object.keys(fake)) assert.equal(loaded.env[key], fake[key]);
+  assert.equal('EROUM_LOGIN_PASSWORD' in loaded.env, false);
   // 보관소를 지우면 표식 때문에 평문으로 넘어가지 않는다.
   rmSync(home.vault);
   run = io();
@@ -393,4 +394,262 @@ test('설치 스크립트는 창 없는 콘솔과 5분 주기 확인으로 실�
   assert.match(install, /-AtLogOn[\s\S]*-RepetitionInterval \(New-TimeSpan -Minutes 5\)/);
   assert.match(install, /-MultipleInstances IgnoreNew/);
   assert.match(stop, /run-local-daemon\.ps1[\s\S]*Wait-Process -Id \$launcher\.ProcessId -Timeout 15/);
+});
+
+// ── 12-29 이로움 비밀번호(선택 항목) ──────────────────────────────────────────
+const FAKE_EROUM = 'FAKE-eroum-pw-선택-9Z';
+const withEroum = { ...fake, EROUM_LOGIN_PASSWORD: FAKE_EROUM };
+const allLeaks = text => [...leaks(text), ...(String(text).includes(FAKE_EROUM.slice(0, 12)) ? ['EROUM'] : [])];
+// 호출 순서별로 응답을 바꿀 수 있는 가짜 DPAPI(쓰기 뒤 검증 실패를 흉내 낸다).
+function countingDpapi(tamperUnprotectAt = null) {
+  const base = fakeDpapi();
+  let unprotects = 0;
+  const dpapi = request => {
+    const reply = base(request);
+    if (request.op === 'unprotect' && ++unprotects === tamperUnprotectAt) {
+      const payload = JSON.parse(Buffer.from(reply.data, 'base64').toString());
+      payload.values.B2B_SUBMISSION_LEDGER_KEY = 'FAKE-ledger-changed-0000000000000000';
+      return { ...reply, data: Buffer.from(JSON.stringify(payload)).toString('base64') };
+    }
+    return reply;
+  };
+  return dpapi;
+}
+const backups = dir => readdirSync(dir).filter(name => name.startsWith('secrets.dpapi.backup-'));
+
+test('이로움 비밀번호는 선택 항목: 없어도 필수·제출 판정이 같고, 있으면 보관소에서만 읽고 평문·상위 환경 값은 무시한다', async () => {
+  const { OPTIONAL_KEYS, eroumLoginMissing } = await import('./secret-vault.mjs');
+  assert.deepEqual(OPTIONAL_KEYS, ['EROUM_LOGIN_PASSWORD']);
+  assert.ok(SECRET_KEYS.includes('EROUM_LOGIN_PASSWORD'));
+  assert.deepEqual(checkSecretValues(fake), checkSecretValues(withEroum));
+  assert.deepEqual(checkSecretValues({ ...withEroum, EROUM_LOGIN_PASSWORD: 'a\nb' }).invalid, ['EROUM_LOGIN_PASSWORD']);
+  const home = tempHome();
+  const dpapi = fakeDpapi();
+  writeFileSync(home.envFile, readFileSync(home.envFile, 'utf8') + 'ENABLE_EROUM_HTTP_PREPARE=true\r\nEROUM_LOGIN_PASSWORD="FAKE-plain-eroum"\r\n');
+  // 보관소 없음(전환 전): 기존 평문 방식 그대로, ID가 없으면 키 이름만 알린다.
+  let loaded = loadEnvironmentDetailed(home.envFile, { dpapi, baseEnv: {} });
+  assert.equal(loaded.source, 'plaintext');
+  assert.deepEqual(loaded.eroumMissing, ['EROUM_LOGIN_ID']);
+  // 보관소에 이로움 값이 없으면 평문·상위 환경의 같은 키가 섞이지 않는다.
+  writeSecretVault(home.vault, fake, { dpapi });
+  loaded = loadEnvironmentDetailed(home.envFile, { dpapi, baseEnv: { EROUM_LOGIN_PASSWORD: 'FAKE-parent-eroum', EROUM_LOGIN_ID: 'mock-eroum-id' } });
+  assert.equal(loaded.source, 'vault');
+  assert.equal('EROUM_LOGIN_PASSWORD' in loaded.env, false);
+  assert.ok(loaded.leftovers.includes('EROUM_LOGIN_PASSWORD'));
+  assert.deepEqual(loaded.eroumMissing, ['EROUM_LOGIN_PASSWORD']);
+  assert.deepEqual(loaded.absent, []);
+  // 보관소 값이 있으면 그 값만 쓴다.
+  writeSecretVault(home.vault, withEroum, { dpapi });
+  loaded = loadEnvironmentDetailed(home.envFile, { dpapi, baseEnv: { EROUM_LOGIN_PASSWORD: 'FAKE-parent-eroum', EROUM_LOGIN_ID: 'mock-eroum-id' } });
+  assert.equal(loaded.env.EROUM_LOGIN_PASSWORD, FAKE_EROUM);
+  assert.deepEqual(loaded.eroumMissing, []);
+  assert.deepEqual(eroumLoginMissing({ EROUM_LOGIN_ID: '', EROUM_LOGIN_PASSWORD: '' }), [], '꺼져 있으면 알리지 않는다');
+  assert.deepEqual(eroumLoginMissing({ ENABLE_EROUM_HTTP_PREPARE: 'true' }), ['EROUM_LOGIN_ID', 'EROUM_LOGIN_PASSWORD']);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('한 값 교체: 암호화된 그대로 백업한 뒤 이로움 비밀번호만 추가·교체하고 원장 키 등 나머지는 그대로다', async () => {
+  const { replaceVaultSecret } = await import('./secret-vault.mjs');
+  const home = tempHome(false);
+  const dpapi = fakeDpapi();
+  writeSecretVault(home.vault, fake, { dpapi });
+  const original = readFileSync(home.vault, 'utf8');
+  let result = replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', FAKE_EROUM, { dpapi });
+  assert.deepEqual([result.changed, result.replaced], [true, false]);
+  assert.deepEqual(result.kept, Object.keys(fake).filter(key => SECRET_KEYS.includes(key)));
+  assert.equal(readFileSync(result.backup, 'utf8'), original, '백업은 원본 파일 그대로');
+  assert.equal(result.backup.startsWith(home.vault + '.backup-'), true);
+  assert.deepEqual(readSecretVault(home.vault, { dpapi }), withEroum);
+  assert.deepEqual(readdirSync(home.dir).filter(name => name.endsWith('.tmp')), []);
+  // 교체: 같은 값이면 쓰지 않고, 다른 값이면 새 백업 뒤 그 값만 바뀐다.
+  assert.equal(replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', FAKE_EROUM, { dpapi }).changed, false);
+  assert.equal(backups(home.dir).length, 1);
+  result = replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', 'FAKE-eroum-new-2', { dpapi });
+  assert.equal(result.replaced, true);
+  assert.deepEqual(readSecretVault(home.vault, { dpapi }), { ...fake, EROUM_LOGIN_PASSWORD: 'FAKE-eroum-new-2' });
+  assert.equal(readSecretVault(result.backup, { dpapi }).EROUM_LOGIN_PASSWORD, FAKE_EROUM);
+  // 다른 키·잘못된 값은 거부하고 보관소를 바꾸지 않는다.
+  const before = readFileSync(home.vault, 'utf8');
+  assert.throws(() => replaceVaultSecret(home.vault, 'B2B_SUBMISSION_LEDGER_KEY', 'x'.repeat(40), { dpapi }), /바꿀 수 없는 키/);
+  assert.throws(() => replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', 'a\nb', { dpapi }), { code: 'VAULT_INVALID_VALUES' });
+  assert.throws(() => replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', '', { dpapi }), { code: 'VAULT_INVALID_VALUES' });
+  assert.throws(() => replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', 'FAKE-x', { dpapi: fakeDpapi({ sid: 'S-other', machine: 'mock-machine' }) }), { code: 'VAULT_OWNER_MISMATCH' });
+  assert.equal(readFileSync(home.vault, 'utf8'), before);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('한 값 교체: 쓴 뒤 다시 읽은 원장 키가 다르면 백업으로 되돌리고 실패한다', async () => {
+  const { replaceVaultSecret } = await import('./secret-vault.mjs');
+  const home = tempHome(false);
+  writeSecretVault(home.vault, fake, { dpapi: fakeDpapi() });
+  const original = readFileSync(home.vault, 'utf8');
+  // 풀기 순서: 원본 → 백업 확인 → 새 파일 바꿔 넣기 전 확인 → 바꿔 넣은 뒤 확인(4번째를 변조).
+  assert.throws(() => replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', FAKE_EROUM, { dpapi: countingDpapi(4) }), /되돌렸습니다/);
+  assert.equal(readFileSync(home.vault, 'utf8'), original);
+  assert.deepEqual(readSecretVault(home.vault, { dpapi: fakeDpapi() }), fake);
+  // 바꿔 넣기 전 확인(3번째)에서 다르면 보관소를 아예 바꾸지 않는다.
+  assert.throws(() => replaceVaultSecret(home.vault, 'EROUM_LOGIN_PASSWORD', FAKE_EROUM, { dpapi: countingDpapi(3) }), /바꾸지 않았습니다/);
+  assert.equal(readFileSync(home.vault, 'utf8'), original);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('이전 버전 감시기로 되돌려도 새 항목이 든 보관소·이전 파일을 그대로 읽는다(새 항목만 무시)', async () => {
+  const previous = await import('./test_helpers/secret-vault-previous.mjs');
+  assert.equal(previous.SECRET_KEYS.includes('EROUM_LOGIN_PASSWORD'), false, '고정본은 이로움 지원 전 코드');
+  const home = tempHome(false);
+  writeFileSync(home.envFile, readFileSync(home.envFile, 'utf8') + 'SECRET_STORE=dpapi\r\n');
+  const dpapi = fakeDpapi();
+  writeSecretVault(home.vault, withEroum, { dpapi });
+  assert.deepEqual(previous.readSecretVault(home.vault, { dpapi }), fake);
+  const loaded = previous.loadEnvironmentDetailed(home.envFile, { dpapi, baseEnv: {} });
+  assert.equal(loaded.source, 'vault');
+  for (const key of previous.SECRET_KEYS) assert.equal(loaded.env[key], fake[key]);
+  assert.equal('EROUM_LOGIN_PASSWORD' in loaded.env, false);
+  assert.deepEqual(loaded.absent, []);
+  // 새 이전 파일(이로움 포함)도 이전 버전이 풀 수 있고, 이로움 값 없는 예전 파일은 새 버전이 푼다.
+  const transfer = encryptTransfer(withEroum, '모의 암호 문구 길게 12');
+  assert.deepEqual(previous.decryptTransfer(transfer, '모의 암호 문구 길게 12'), Object.fromEntries(previous.TRANSFER_KEYS.map(key => [key, fake[key]])));
+  assert.equal(decryptTransfer(transfer, '모의 암호 문구 길게 12').EROUM_LOGIN_PASSWORD, FAKE_EROUM);
+  assert.equal('EROUM_LOGIN_PASSWORD' in decryptTransfer(previous.encryptTransfer(fake, '모의 암호 문구 길게 12'), '모의 암호 문구 길게 12'), false);
+  // 이전 버전이 만든 보관소(이로움 없음)도 새 버전이 그대로 연다.
+  previous.writeSecretVault(home.vault, fake, { dpapi });
+  assert.deepEqual(readSecretVault(home.vault, { dpapi }), fake);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('실제 Windows DPAPI: 이전 버전 코드가 이로움 항목이 든 보관소를 풀고 무시한다', { skip: !windows }, async () => {
+  const previous = await import('./test_helpers/secret-vault-previous.mjs');
+  const home = tempHome(false);
+  writeSecretVault(home.vault, withEroum);
+  assert.deepEqual(readSecretVault(home.vault), withEroum);
+  assert.deepEqual(previous.readSecretVault(home.vault), fake);
+  assert.deepEqual(allLeaks(readFileSync(home.vault, 'utf8')), []);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+function stdinOf(text, isTTY = false) {
+  return Object.assign((async function* () { yield Buffer.from(text, 'utf8'); })(), { isTTY });
+}
+
+test('CLI set-eroum-password(가짜 DPAPI): 숨김 두 번·표준입력 명시만, 값은 출력에 없고 원장 키는 그대로다', async () => {
+  const { readStdinSecret } = await import('./secret-vault-cli.mjs');
+  const home = tempHome(true);
+  const dpapi = fakeDpapi();
+  // 보관소가 없으면 평문으로 두지 않고 거부한다.
+  let run = io([FAKE_EROUM, FAKE_EROUM]);
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile], { ...run.io, dpapi }), 1);
+  assert.match(run.all(), /보관소가 없습니다/);
+  run = io();
+  assert.equal(await runCli(['import', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  const ledgerBefore = readSecretVault(home.vault, { dpapi }).B2B_SUBMISSION_LEDGER_KEY;
+  // 두 번 입력이 다르면 바꾸지 않는다.
+  const original = readFileSync(home.vault, 'utf8');
+  run = io([FAKE_EROUM, 'FAKE-other']);
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile], { ...run.io, dpapi }), 1);
+  assert.equal(readFileSync(home.vault, 'utf8'), original);
+  assert.deepEqual(backups(home.dir), []);
+  run = io([FAKE_EROUM, FAKE_EROUM]);
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /EROUM_LOGIN_PASSWORD를 추가했습니다/);
+  assert.match(run.all(), /원장 키\(B2B_SUBMISSION_LEDGER_KEY\)는 바뀌지 않았습니다/);
+  assert.match(run.all(), /EROUM_LOGIN_ID가 없습니다/);
+  assert.deepEqual(allLeaks(run.all()), []);
+  assert.equal(backups(home.dir).length, 1);
+  const after = readSecretVault(home.vault, { dpapi });
+  assert.deepEqual(after, withEroum);
+  assert.equal(after.B2B_SUBMISSION_LEDGER_KEY, ledgerBefore);
+  // 표준입력: --stdin을 명시했을 때만, 끝 줄바꿈 한 번만 뗀다. 콘솔(TTY)·여러 줄·빈 값은 거부한다.
+  run = io();
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile, '--stdin'], { ...run.io, dpapi, stdin: stdinOf('FAKE-eroum-stdin-3\r\n') }), 0);
+  assert.match(run.all(), /교체했습니다/);
+  assert.equal(readSecretVault(home.vault, { dpapi }).EROUM_LOGIN_PASSWORD, 'FAKE-eroum-stdin-3');
+  assert.equal(run.all().includes('FAKE-eroum-stdin'), false);
+  await assert.rejects(readStdinSecret(stdinOf('x', true)), /파이프나 리디렉션/);
+  await assert.rejects(readStdinSecret(stdinOf('a\nb\n')), /줄바꿈/);
+  await assert.rejects(readStdinSecret(stdinOf('\n')), /비었습니다/);
+  await assert.rejects(readStdinSecret(stdinOf('x'.repeat(5000))), /너무 깁니다/);
+  // 값 형태의 인수는 받지 않는다(명령줄에 비밀번호를 쓰지 않게).
+  run = io();
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile, FAKE_EROUM], { ...run.io, dpapi }), 2);
+  assert.deepEqual(allLeaks(run.all()), []);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('CLI verify·remove-plaintext·이전 파일(가짜 DPAPI): 이로움 로그인 누락은 키 이름만, 평문 이로움 줄은 보관소와 같을 때만 지운다', async () => {
+  const home = tempHome(true);
+  const dpapi = fakeDpapi();
+  let run = io();
+  assert.equal(await runCli(['import', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  const base = readFileSync(home.envFile, 'utf8');
+  // 이로움 준비를 켰는데 ID·비밀번호가 없으면 설치를 막지 않고 키 이름만 알린다.
+  writeFileSync(home.envFile, base + 'ENABLE_EROUM_HTTP_PREPARE=true\r\n');
+  run = io();
+  assert.equal(await runCli(['verify', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /로그인 값이 없습니다: EROUM_LOGIN_ID, EROUM_LOGIN_PASSWORD/);
+  // 평문 줄에만 있는 비밀번호는 보관소가 있으면 무시되므로 여전히 없음으로 본다. 지우기는 거부한다.
+  writeFileSync(home.envFile, base + 'ENABLE_EROUM_HTTP_PREPARE=true\r\nEROUM_LOGIN_ID=mock-eroum\r\nEROUM_LOGIN_PASSWORD="' + FAKE_EROUM + '"\r\n');
+  run = io();
+  assert.equal(await runCli(['verify', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /로그인 값이 없습니다: EROUM_LOGIN_PASSWORD/);
+  run = io();
+  assert.equal(await runCli(['remove-plaintext', '--env-file', home.envFile, '--confirm'], { ...run.io, dpapi }), 1);
+  assert.match(run.all(), /EROUM_LOGIN_PASSWORD는 set-eroum-password로/);
+  assert.deepEqual(allLeaks(run.all()), []);
+  // 보관소에 같은 값을 넣으면 평문 줄을 지울 수 있다.
+  run = io([FAKE_EROUM, FAKE_EROUM]);
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /평문 줄이 있습니다/);
+  run = io();
+  assert.equal(await runCli(['verify', '--env-file', home.envFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /이로움 준비: 켜짐, 로그인 값 있음/);
+  assert.match(run.all(), /EROUM_LOGIN_PASSWORD/);
+  run = io();
+  assert.equal(await runCli(['remove-plaintext', '--env-file', home.envFile, '--confirm'], { ...run.io, dpapi }), 0);
+  const after = readFileSync(home.envFile, 'utf8');
+  assert.match(after, /^EROUM_LOGIN_ID=mock-eroum$/m);
+  assert.equal(/EROUM_LOGIN_PASSWORD/.test(after), false);
+  assert.deepEqual(allLeaks(after), []);
+  // 이전 파일에 이로움 비밀번호가 같이 담기고 새 PC 등록에서 그대로 들어간다.
+  const transfer = join(home.dir, 'move.motransfer');
+  run = io(['모의 이전 암호 문구 1234', '모의 이전 암호 문구 1234']);
+  assert.equal(await runCli(['export-transfer', '--env-file', home.envFile, '--out', transfer], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /EROUM_LOGIN_PASSWORD/);
+  assert.deepEqual(allLeaks(readFileSync(transfer, 'utf8')), []);
+  const newPc = tempHome(false);
+  const saFile = join(newPc.dir, 'new-key.json');
+  writeFileSync(saFile, fakeServiceAccount);
+  run = io(['모의 이전 암호 문구 1234', 'FAKE-new-token-123', 'FAKE-new-token-123']);
+  assert.equal(await runCli(['register', '--env-file', newPc.envFile, '--transfer-file', transfer, '--service-account-file', saFile], { ...run.io, dpapi }), 0);
+  assert.equal(readSecretVault(newPc.vault, { dpapi }).EROUM_LOGIN_PASSWORD, FAKE_EROUM);
+  // 이로움 값 없이 등록하면 선택 항목 안내만 한다.
+  const plain = tempHome(false);
+  run = io(['pw-only-1', 'pw-only-1']);
+  assert.equal(await runCli(['register', '--env-file', plain.envFile, '--without-submission-keys', '--service-account-file', saFile], { ...run.io, dpapi }), 0);
+  assert.match(run.all(), /이로움 비밀번호 없음\(선택\)/);
+  for (const dir of [home.dir, newPc.dir, plain.dir]) rmSync(dir, { recursive: true, force: true });
+});
+
+test('실제 Windows CLI: set-eroum-password가 실제 DPAPI 보관소에 한 값만 추가하고 백업 권한을 제한한다', { skip: !windows }, async () => {
+  const home = tempHome(true);
+  let run = io();
+  assert.equal(await runCli(['import', '--env-file', home.envFile], run.io), 0);
+  run = io([FAKE_EROUM, FAKE_EROUM]);
+  assert.equal(await runCli(['set-eroum-password', '--env-file', home.envFile], run.io), 0);
+  assert.deepEqual(allLeaks(run.all()), []);
+  assert.deepEqual(readSecretVault(home.vault), withEroum);
+  const [backup] = backups(home.dir);
+  assert.deepEqual(readSecretVault(join(home.dir, backup)), fake);
+  assert.deepEqual(allLeaks(readFileSync(join(home.dir, backup), 'utf8') + readFileSync(home.vault, 'utf8')), []);
+  const acl = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$a = Get-Acl -LiteralPath $env:MO_PATH; "protected=" + $a.AreAccessRulesProtected; ($a.Access | Measure-Object).Count'],
+  { env: { ...process.env, MO_PATH: join(home.dir, backup) }, encoding: 'utf8' }).stdout.trim().split(/\r?\n/);
+  assert.deepEqual(acl, ['protected=True', '2']);
+  const loaded = loadEnvironmentDetailed(home.envFile, { baseEnv: {} });
+  assert.equal(loaded.env.EROUM_LOGIN_PASSWORD, FAKE_EROUM);
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+test('감시기는 이로움 준비가 켜졌는데 로그인 값이 없으면 키 이름만 기록한다', () => {
+  const daemon = readFileSync(join(here, 'local-daemon.mjs'), 'utf8');
+  assert.match(daemon, /if \(eroumMissing\.length\) log\('', 'EROUM_LOGIN_SETTINGS_ABSENT', 0, \{ keys: eroumMissing \}\);/);
 });

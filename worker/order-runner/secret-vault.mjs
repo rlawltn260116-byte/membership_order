@@ -8,12 +8,20 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID, randomBytes, scryptSync, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
 
 export const defaultEnvFile = join(process.env.USERPROFILE || homedir(), '.membership-order', 'worker.env');
-export const SECRET_KEYS = Object.freeze(['BOFEEL_LOGIN_PASSWORD', 'FINAL_SUBMISSION_APPROVAL_KEY', 'B2B_SUBMISSION_LEDGER_KEY', 'GITHUB_TOKEN', 'FIREBASE_SERVICE_ACCOUNT_JSON']);
+// EROUM_LOGIN_PASSWORD는 선택 항목이다(12-29). 없어도 보관소·감시기·보필은 그대로 동작하고, 이로움 준비만 로그인 값 없음으로 멈춘다.
+// 이전 버전 감시기는 SECRET_KEYS에 없는 항목을 읽을 때 무시하므로(presentKeys) 새 항목이 든 보관소도 그대로 열린다.
+export const SECRET_KEYS = Object.freeze(['BOFEEL_LOGIN_PASSWORD', 'FINAL_SUBMISSION_APPROVAL_KEY', 'B2B_SUBMISSION_LEDGER_KEY', 'GITHUB_TOKEN', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'EROUM_LOGIN_PASSWORD']);
+export const OPTIONAL_KEYS = Object.freeze(['EROUM_LOGIN_PASSWORD']);
+// 기존 값을 그대로 두고 한 값만 추가·교체할 수 있는 키(set-eroum-password).
+export const REPLACEABLE_KEYS = Object.freeze(['EROUM_LOGIN_PASSWORD']);
+// 이로움 준비(ENABLE_EROUM_HTTP_PREPARE=true)에 필요한 로그인 값. ID는 비밀이 아니라 worker.env에 둔다.
+export const EROUM_LOGIN_KEYS = Object.freeze(['EROUM_LOGIN_ID', 'EROUM_LOGIN_PASSWORD']);
 // 새 PC로 옮길 때 같은 값이어야 하는 것만 이전 파일에 담는다. 서비스 계정 키·GitHub 토큰은 새로 발급한다.
+// 이로움 비밀번호는 있으면 함께 옮긴다(선택).
 // 감시기 시작에 꼭 필요한 값. 나머지(제출용)는 준비 전용 PC에서 없을 수 있고, 없으면 기존처럼 워커가 제출을 HOLD한다.
 export const REQUIRED_KEYS = Object.freeze(['BOFEEL_LOGIN_PASSWORD', 'FIREBASE_SERVICE_ACCOUNT_JSON']);
 export const SUBMISSION_KEYS = Object.freeze(['FINAL_SUBMISSION_APPROVAL_KEY', 'B2B_SUBMISSION_LEDGER_KEY', 'GITHUB_TOKEN']);
-export const TRANSFER_KEYS = Object.freeze(['BOFEEL_LOGIN_PASSWORD', 'FINAL_SUBMISSION_APPROVAL_KEY', 'B2B_SUBMISSION_LEDGER_KEY']);
+export const TRANSFER_KEYS = Object.freeze(['BOFEEL_LOGIN_PASSWORD', 'FINAL_SUBMISSION_APPROVAL_KEY', 'B2B_SUBMISSION_LEDGER_KEY', 'EROUM_LOGIN_PASSWORD']);
 export const VAULT_FILE_NAME = 'secrets.dpapi';
 const VAULT_HEADER = 'MEMBERSHIP-ORDER-SECRET-VAULT/1';
 const PAYLOAD_FORMAT = 'membership-order-secrets';
@@ -113,6 +121,11 @@ export function runDpapi(request, { spawn = spawnSync } = {}) {
 }
 
 const isFilled = value => typeof value === 'string' && value.length > 0;
+
+// 이로움 준비가 켜졌는데 없는 로그인 값의 키 이름(값은 담지 않는다). 꺼져 있으면 빈 목록이다.
+export function eroumLoginMissing(env) {
+  return env?.ENABLE_EROUM_HTTP_PREPARE === 'true' ? EROUM_LOGIN_KEYS.filter(key => !isFilled(env[key])) : [];
+}
 function parseServiceAccount(text) {
   try {
     const account = JSON.parse(text);
@@ -247,7 +260,44 @@ export function loadEnvironmentDetailed(file = defaultEnvFile, { dpapi = runDpap
     source = 'plaintext';
   }
   env.B2B_HTTP_PYTHON = resolvePythonPath(config);
-  return { env, source, leftovers, absent, vaultFile };
+  return { env, source, leftovers, absent, vaultFile, eroumMissing: eroumLoginMissing(env) };
+}
+
+// 백업 파일 이름: 같은 폴더의 `secrets.dpapi.backup-<UTC 시각>-<임의값>`. 감시기는 정확한 이름(secrets.dpapi)만 읽는다.
+export function backupPathFor(path, now = new Date()) {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `${path}.backup-${stamp}-${randomBytes(4).toString('hex')}`;
+}
+
+// 보관소의 다른 값은 그대로 두고 허용된 키 하나만 추가·교체한다.
+// 1) 기존 보관소를 풀어 읽고 2) 원본 파일을 암호화된 그대로 같은 폴더에 백업(권한 제한, 다시 읽어 확인)하고
+// 3) 새 보관소를 쓰고(바꿔 넣기 전 다시 풀어 확인) 4) 다시 읽어 나머지 값이 전부 이전과 같은지 확인한다. 다르면 백업으로 되돌린다.
+export function replaceVaultSecret(path, key, value, { dpapi = runDpapi, now = new Date() } = {}) {
+  if (!REPLACEABLE_KEYS.includes(key)) throw new SafeError('이 명령으로 바꿀 수 없는 키입니다.');
+  if (!isFilled(value) || /[\r\n\0]/.test(value)) throw new SecretVaultError('VAULT_INVALID_VALUES', [key]);
+  let original;
+  try { original = readFileSync(path, 'utf8'); } catch { throw new SecretVaultError('VAULT_UNREADABLE'); }
+  const before = decodeVaultText(original, null, data => dpapi({ op: 'unprotect', data }));
+  const kept = presentKeys(before).filter(name => name !== key);
+  if (isFilled(before[key]) && sameSecret(before[key], value)) return { changed: false, replaced: false, backup: null, kept };
+  const backup = backupPathFor(path, now);
+  if (existsSync(backup)) throw new SafeError('백업 파일 이름이 이미 있습니다. 다시 실행하세요.');
+  writeRestrictedFile(backup, original, { dpapi, verify(temp) {
+    if (readFileSync(temp, 'utf8') !== original || !sameSecrets(readSecretVault(temp, { dpapi }), before)) {
+      throw new SafeError('백업 파일 검증에 실패해 보관소를 바꾸지 않았습니다.');
+    }
+  } });
+  const next = { ...before, [key]: value };
+  writeSecretVault(path, next, { dpapi });
+  let after = null;
+  try { after = readSecretVault(path, { dpapi }); } catch { /* 아래에서 되돌린다 */ }
+  const same = after && presentKeys(after).join() === presentKeys(next).join() && sameSecrets(after, next, [key]) &&
+    kept.every(name => sameSecrets(after, before, [name]));
+  if (!same) {
+    writeRestrictedFile(path, original, { dpapi });
+    throw new SafeError('다시 읽은 보관소의 다른 값이 이전과 달라 백업으로 되돌렸습니다.');
+  }
+  return { changed: true, replaced: isFilled(before[key]), backup, kept };
 }
 
 // 새 PC 이전용 파일. 암호 문구에서 scrypt로 키를 만들고 AES-256-GCM으로 암호화한다(외부 패키지 없음).

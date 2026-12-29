@@ -246,10 +246,12 @@ export async function main() {
     log('', 'SECRET_VAULT_FAILED', 0, { reason: error.code, keys: error.keys });
     throw error;
   }
-  const { env, source: secretSource, leftovers, absent } = loaded;
+  const { env, source: secretSource, leftovers, absent, eroumMissing = [] } = loaded;
   if (leftovers.length) log('', 'PLAINTEXT_SECRETS_REMAIN', 0, { keys: leftovers });
   // 준비 전용 보관소: 제출용 값이 없으면 기존처럼 워커가 제출을 HOLD한다. 키 이름만 남긴다.
   if (absent.length) log('', 'SUBMISSION_SECRETS_ABSENT', 0, { keys: absent });
+  // 이로움 준비가 켜졌는데 로그인 값이 없으면 키 이름만 남긴다. 이로움 작업은 로그인 없이 HOLD되고 보필은 그대로다.
+  if (eroumMissing.length) log('', 'EROUM_LOGIN_SETTINGS_ABSENT', 0, { keys: eroumMissing });
   // OS 소켓 독점: 오래된 PID 파일 때문에 중복 실행하지 않는다.
   const singleton = createServer();
   await new Promise((ok, fail) => { singleton.once('error', () => { log('', 'DAEMON_ALREADY_RUNNING', 0); fail(new Error('포트 사용 중')); }); singleton.listen(17463, '127.0.0.1', ok); });

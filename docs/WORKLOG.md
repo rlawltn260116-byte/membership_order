@@ -152,6 +152,7 @@
 
 ## 미결 사항
 
+- 2026-12-29 이로움 자동 금액 확인 적용 대기: 이로움 비밀번호 보관과 연결표 외 이로움 상품 검색 코드는 준비됐다. 회사 PC에서 설치본 교체 → `worker.env`에 `EROUM_LOGIN_ID` → `secret-vault-cli.mjs set-eroum-password` → `ENABLE_EROUM_HTTP_PREPARE=true`(검색은 `ENABLE_EROUM_CATALOG_SEARCH=true`, 기본 꺼짐) → `verify`·시험 PREPARE 1건 → 화면 `NEXT_PUBLIC_ENABLE_EROUM_HTTP_PREPARE` 순서로 켠다. 이로움 실제 제출은 계속 금지. 상세는 `docs/b2b-http-ordering.md` 「이로움 로그인 비밀번호 보관과 연결표에 없는 이로움 상품의 읽기 전용 검색」.
 - 2026-12-29 보필 연결표 외 상품 자동 검색(`ENABLE_BOFEEL_CATALOG_SEARCH`)은 꺼진 채 배포된다. 켜면 연결표에 없는 상품이 있는 작업에서 보필 로그인이 준비 앞에 한 번 더 일어나므로(검색 1회 + 준비 1회) 사용자가 켤지 결정한다. 켠 뒤 첫 실행에서 저장 파일과 화면 사유를 확인한다. 상세는 `docs/b2b-http-ordering.md` 12-29 절.
 
 - 2026-12-22 회사 PC 비밀값 보관소 전환 대기: `import` → 재설치(로그 `secretSource: vault` 확인) → `remove-plaintext --confirm` 순서로 지휘자가 실행한다. 다른 공용 PC로 옮길 때는 `docs/local-pc-secrets-migration.md`를 따르며 원장 키는 새로 만들지 않는다. 전환 뒤에는 Codex 샌드박스 계정 등 다른 Windows 계정에서 `loadEnvironment()`로 운영 비밀값을 읽을 수 없다.
@@ -185,6 +186,7 @@
 
 ## 변경 기록
 
+- 2026-12-29 [cardinalfish] 이로움 로그인 비밀번호(`EROUM_LOGIN_PASSWORD`)를 회사 PC 암호화 보관소의 선택 값으로 추가하고, 다른 값은 그대로 둔 채 이 값만 넣는 `secret-vault-cli.mjs set-eroum-password`(숨김 입력 또는 `--stdin`, 쓰기 전 암호화된 그대로 백업, 쓴 뒤 원장 키 등 나머지 값 불변 확인·불일치 시 원복)를 만들었다. verify·remove-plaintext·이전 파일·감시기 로그(`EROUM_LOGIN_SETTINGS_ABSENT`)를 맞추고 이전 버전 감시기가 새 보관소를 읽음을 시험했다. 이어서 연결표에 없는 이로움 상품을 회사 PC 실행기가 이로움 사이트에서 읽기 전용으로 찾는 기능을 기본 꺼짐(`ENABLE_EROUM_CATALOG_SEARCH`, 카트·이로움 준비 스위치도 필요)으로 구현했다(로그인 1회·상품 검색만·1초 간격·실행당 검색 8회·모델 8개, 사이트 상품명이 모델과 정확히 같은 1개·보장구/설치 별도 상품 없음·1단 옵션·품명 옵션 글자 그대로 일치일 때만 연결, 그 밖은 후보와 함께 HOLD). 찾은 항목은 `b2b-discovered-catalog.json`의 `eroum` 키에 보필 항목과 함께 저장하고 Node·Python이 같은 규칙으로 재검증하며 기본 연결표·취급 중단·SPORTY 규칙이 우선한다. 과거 796행 기준 검색 대상 12품명·19행, 저장 응답으로 자동 연결 0건(위풋 10품명 모델 없음, NA-101W 보장구 별도 상품, YH-202 옵션 불일치). 새 사이트 요청·설치·설정 변경 없음.
 - 2026-12-29 [cardinalfish] 이로움 사용자 답변 6건 반영: SPORTY는 색상이 아예 없는 행만 사이트 유일 색상 오렌지로 확정하고 특이사항을 남기며, 준비 단계가 사이트 옵션이 오렌지 하나인지 다시 확인해 아니면 HOLD한다. 지팡이 SS `회색`→사이트 `다크그레이`, LC(`LC [와인]`, 색상 없음·와인만)·SL-0680(`SL-0680WS`, 이로움 발주, 색상 일치만) 연결, Let's Fly·Let's Move·SLT-10은 `이로움 취급 중단 상품` HOLD(보필 SLT-10 불변), CD-07 일반 유지·보장구 표기 HOLD. 과거 796행 확정 453→656행, 업체 판정 변화는 `dfd36dc` 기준 3,264개 표기 중 SL-0680 표기 10개와 `지팡이 LC(와인)` 1개뿐이고 `SL-0680WS` 표기는 케어썸 유지. 보필몰 검색(기본 꺼짐)은 이로움 행을 검색하지 않고 확장 항목이 보충·별칭·보류 표시를 들여오지 못함을 시험했다. 사이트 요청 없음. 상세: `docs/b2b-http-ordering.md` 「이로움 사용자 답변 반영 (2026-12-29)」
 - 2026-12-28 [cardinalfish] 회사 Outlook 관리자 승인이 어려워 IMS 메일을 전 업체 Gmail로 통일했다. `mailProvider`는 항상 gmail이고 Outlook 토큰·Graph 발송 코드·설정·화면 문구·시험을 제거했으며 자동 발송·원장·중복 차단·시트 재선택 보류는 유지했다. 예전 원장의 outlook 기록은 `회사 Outlook(이전 기록)`으로 계속 읽힌다. 실제 메일은 보내지 않았고 실제 업체 발송 금지는 유지한다. 양해 메일 문안·발송은 사용자 몫이다.
 - 2026-12-28 [cardinalfish] (이전 방식, 폐기) IMS 메일 발주에 업체별 경로(외부메일 3개 업체 Gmail, 나머지 회사 Outlook Graph `sendMail`)와 업로드 후 자동 발송(서버 `autoSend` 설정, 경고 없는 이메일 업체만, 모의·시험 주소만)을 추가했다. Outlook 토큰 실패는 원장 예약 전에 멈추고 원장에 경로·발송 계기를 남긴다. 기존 UI 시험의 시간표 누락 실패도 고쳤다. 모의 Graph·Gmail 시험만 했으며 실제 메일·Graph 요청·관리자 설정·배포는 하지 않았다. 시트 재선택은 자동 발송하지 않고 Outlook 토큰은 원장 예약 전에 확보해 재사용한다. 독립 검토 지적 3건을 반영했다. 관리자 승인(앱 등록·사서함 한정 발송 권한·범위 확인)이 남았다.

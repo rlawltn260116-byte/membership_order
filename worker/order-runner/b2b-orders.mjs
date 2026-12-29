@@ -35,12 +35,23 @@ const optionAliases = { bofeel: { BFMB20: { 블루: "파스텔블루", 브라운
 // 연결표에 없는 보필 상품을 보필몰에서 읽기 전용으로 찾은 결과(12-29). 기본 연결표 뒤에 덧붙여 쓰며 기본 연결표가 항상 우선한다.
 // 작업 데이터(Firebase)로는 들어올 수 없도록 직렬화되지 않는 심볼 속성으로만 붙인다. 호출부(prepareHttpJob)가 검증한 값만 넣는다.
 const CATALOG_SEARCH = Symbol("bofeelCatalogSearch");
-export function withCatalogSearch(job, search) {
+// 이로움 검색 결과(12-29)도 같은 방식으로 따로 붙인다. 한쪽을 붙일 때 다른 쪽 결과를 잃지 않게 옮겨 담는다.
+const EROUM_CATALOG_SEARCH = Symbol("eroumCatalogSearch");
+function attachSearch(job, symbol, search) {
   const copy = { ...job };
-  if (search && (search.entries?.length || Object.keys(search.notes ?? {}).length)) Object.defineProperty(copy, CATALOG_SEARCH, { value: search, enumerable: false });
+  for (const other of [CATALOG_SEARCH, EROUM_CATALOG_SEARCH]) if (other !== symbol && job?.[other]) Object.defineProperty(copy, other, { value: job[other], enumerable: false });
+  if (search && (search.entries?.length || Object.keys(search.notes ?? {}).length)) Object.defineProperty(copy, symbol, { value: search, enumerable: false });
   return copy;
 }
+export function withCatalogSearch(job, search) {
+  return attachSearch(job, CATALOG_SEARCH, search);
+}
+// 이로움 확장은 eroum-catalog-search.mjs가 형식·기본 연결표 중복을 검증한 항목만 넣는다.
+export function withEroumCatalogSearch(job, search) {
+  return attachSearch(job, EROUM_CATALOG_SEARCH, search);
+}
 const bofeelItems = search => [...(catalog.bofeel ?? []), ...(search?.entries ?? [])];
+const eroumItems = search => [...(catalog.eroum ?? []), ...(search?.entries ?? [])];
 export function vendorFor(value) {
   return ({ 이로움: "eroum", THK: "eroum", THKC: "eroum", eroum: "eroum", 보필: "bofeel", bofeel: "bofeel" })[norm(value)] ?? null;
 }
@@ -81,7 +92,7 @@ export function bofeelOnlyJob(job) {
 export function mapProduct(vendor, row, search) {
   const name = norm(row.productName ?? row["품명"]);
   const matches = [];
-  for (const item of vendor === "bofeel" ? bofeelItems(search) : catalog[vendor] ?? []) {
+  for (const item of vendor === "bofeel" ? bofeelItems(search) : vendor === "eroum" ? eroumItems(search) : catalog[vendor] ?? []) {
     for (const alias of item.names) {
       if (name === alias) matches.push({ item, suffix: "" });
       else if (name.startsWith(alias + " / ")) matches.push({ item, suffix: name.slice(alias.length + 3) });
@@ -93,8 +104,8 @@ export function mapProduct(vendor, row, search) {
   if (vendor === "bofeel" && matches.some(m => !m.suffix)) matches.splice(0, matches.length, ...matches.filter(m => !m.suffix));
   if (matches.length !== 1) {
     // 보필몰 검색으로 후보를 찾았지만 자동 연결하지 못한 경우 그 사유와 후보를 함께 보여 준다.
-    const note = vendor === "bofeel" ? search?.notes?.[name] : undefined;
-    return { status: "HOLD", reason: "상품 연결표와 정확히 일치하는 품명·모델이 없습니다." + (note ? ` 보필몰 검색: ${note}` : "") };
+    const note = ["bofeel", "eroum"].includes(vendor) ? search?.notes?.[name] : undefined;
+    return { status: "HOLD", reason: "상품 연결표와 정확히 일치하는 품명·모델이 없습니다." + (note ? ` ${vendor === "eroum" ? "이로움 검색" : "보필몰 검색"}: ${note}` : "") };
   }
   const { item, suffix: nameSuffix } = matches[0];
   // 품명 괄호 안에 색상이 있는 상품(`KH-101 (핑크, 여성용)`)은 연결표의 aliasOptions가 색상을 정한다.
@@ -188,7 +199,7 @@ export function normalizeRow(row, job, index) {
   else if ((!name && !center.centerOrder) || !address || !/^\d{9,11}$/.test(phone)) reason = "수취인·주소·연락처가 불명확합니다.";
   else if (!/^\d{5}$/.test(postcode)) reason = "검증된 우편번호를 입력해야 합니다. 원본 주소에서 추측하지 않습니다.";
   else if (!/^[1-9]\d*$/.test(quantity) || !Number.isSafeInteger(Number(quantity))) reason = "수량은 양의 정수여야 합니다.";
-  const mapped = mapProduct(vendor, row, job[CATALOG_SEARCH]);
+  const mapped = mapProduct(vendor, row, job[vendor === "eroum" ? EROUM_CATALOG_SEARCH : CATALOG_SEARCH]);
   if (mapped.status === "HOLD") reason = [reason, mapped.reason].filter(Boolean).join("; ");
   if (postcodeReason) reason = [reason, postcodeReason].filter(Boolean).join("; ");
   if (!name) reason = [center.centerOrder ? center.centerNameReason : "수취인 없음", reason].filter(Boolean).join("; ");

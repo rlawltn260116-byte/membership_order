@@ -46,6 +46,26 @@ export function usableEntries(entries, base = catalog.bofeel) {
   return usable;
 }
 
+// 저장 파일 전체(업체별 키). 없거나 깨졌으면 빈 객체다. 각 업체 값은 읽는 쪽이 다시 검증한다.
+export function readDiscoveredFile(env = process.env) {
+  const file = discoveredCatalogPath(env);
+  if (!existsSync(file)) return {};
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
+}
+
+// 한 업체 항목만 바꾸고 다른 업체 항목(이로움·보필)은 그대로 둔다. 임시 파일에 쓴 뒤 바꿔 넣는다.
+export function writeDiscoveredVendor(vendor, entries, env = process.env) {
+  const file = discoveredCatalogPath(env);
+  const data = { ...readDiscoveredFile(env), [vendor]: entries };
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf8", flag: "w" });
+  renameSync(temp, file);
+}
+
 export function loadDiscovered(env = process.env, base = catalog.bofeel) {
   const file = discoveredCatalogPath(env);
   if (!existsSync(file)) return [];
@@ -54,15 +74,12 @@ export function loadDiscovered(env = process.env, base = catalog.bofeel) {
 
 // 같은 상품번호는 새 조회 결과로 바꾸고 나머지는 보존한다. 임시 파일에 쓴 뒤 바꿔 넣는다.
 export function saveDiscovered(entries, env = process.env, now = () => new Date().toISOString()) {
-  const file = discoveredCatalogPath(env);
   const saved = loadDiscovered(env);
   const stamped = entries.map(entry => ({ ...entry, discovered: { at: now(), source: "보필몰 읽기 전용 검색(상세 상품명 정확 일치 1건·옵션 식별자 확인)" } }));
   const replaced = new Set(stamped.map(entry => entry.goodsNo));
   const merged = usableEntries([...saved.filter(entry => !replaced.has(entry.goodsNo)), ...stamped]);
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify({ bofeel: merged }, null, 2) + "\n", { encoding: "utf8", flag: "w" });
-  renameSync(temp, file);
+  // 이로움 검색 항목(12-29)이 같은 파일에 있으면 보존한다.
+  writeDiscoveredVendor("bofeel", merged, env);
   return merged;
 }
 

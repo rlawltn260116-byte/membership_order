@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { childEnvironment, CREDENTIAL_SECRETS } from "./b2b-http-cart.mjs";
 import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch } from "./b2b-orders.mjs";
 import { loadDiscovered, discoveredCatalogPath, searchEnabled, lookupBofeelProducts, applySearchResults } from "./b2b-catalog-search.mjs";
+import { eroumSearchEnabled, lookupEroumProducts, withEroumDiscoveredCatalog } from "./eroum-catalog-search.mjs";
 import { bofeelPostcodeKeyword } from "./bofeel-postcode.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
 import { lookupBofeelPostcodes } from "./b2b-postcode-lookup.mjs";
@@ -31,7 +32,9 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
       (vendor === 'eroum' && (submitMode || env.ENABLE_EROUM_HTTP_PREPARE !== 'true')) ||
       (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체이거나 이로움 준비 기능이 꺼져 있습니다." };
   if (env.ENABLE_B2B_HTTP_CART !== "true") return { details: [], reason: "HTTP 준비 기능이 꺼져 있습니다." };
-  if (!CREDENTIAL_SECRETS[vendor]?.every((key) => env[key])) return { details: [], reason: "업체 로그인 설정이 없습니다." };
+  // 없는 키 이름만 알린다(값은 담지 않는다).
+  const missingLogin = (CREDENTIAL_SECRETS[vendor] ?? []).filter((key) => !env[key]);
+  if (missingLogin.length) return { details: [], reason: `업체 로그인 설정이 없습니다: ${missingLogin.join(", ")}` };
   return await new Promise((resolve) => {
     let child, timer, closed = false, buffer = "", prepared = null, submitted = null, commandSent = false, handling = Promise.resolve();
     const interruptedResult = reason => ({ details: [], submissionReady: false, reason,
@@ -55,6 +58,9 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
       if (vendor === 'eroum') childEnv.ENABLE_EROUM_HTTP_PREPARE = env.ENABLE_EROUM_HTTP_PREPARE;
       // 보필몰 검색으로 찾은 연결표 확장 파일. 상품 연결 정보만 있고 파이썬이 같은 규칙으로 다시 검증한다.
       if (vendor === 'bofeel') childEnv.B2B_DISCOVERED_CATALOG = discoveredCatalogPath(env);
+      // 이로움 검색 확장은 검색 스위치가 켜져 있을 때만 넘기고 Python도 스위치를 다시 확인한다(12-29).
+      if (vendor === 'eroum' && eroumSearchEnabled(env)) Object.assign(childEnv, { B2B_DISCOVERED_CATALOG: discoveredCatalogPath(env),
+        ENABLE_EROUM_CATALOG_SEARCH: env.ENABLE_EROUM_CATALOG_SEARCH });
       // 제출 모드에서만 부모의 정확한 설정을 전달하며 Python도 업체를 다시 검사한다.
       if (submitMode && env.ENABLE_B2B_HTTP_SUBMIT === "true") {
         childEnv.ENABLE_B2B_HTTP_SUBMIT = env.ENABLE_B2B_HTTP_SUBMIT;
@@ -138,7 +144,7 @@ async function withDiscoveredCatalog(job, env, lookupProducts) {
   return withCatalogSearch(job, search);
 }
 
-export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, lookupProducts = lookupBofeelProducts, reserveLedger, lockRow, record, readSubmissions } = {}) {
+export async function prepareHttpJob(job, { env = process.env, runVendor = runQueueVendor, lookupPostcodes = lookupBofeelPostcodes, lookupProducts = lookupBofeelProducts, lookupEroumProducts: lookupEroum = lookupEroumProducts, reserveLedger, lockRow, record, readSubmissions } = {}) {
   let preparedRows;
   // 우편번호 보완은 PREPARE에서만 한다. 결과는 작업 행에 저장되어 내용 승인에 묶인다.
   if (!isPartsOrder(job) && job.executionMode !== "SUBMIT" && env.ENABLE_B2B_HTTP_CART === "true" && !workbookProblem(job) && job.rows?.length <= 30) {
@@ -160,6 +166,8 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
     }
   }
   job = await withDiscoveredCatalog(job, env, lookupProducts);
+  // 연결표에 없는 이로움 품명은 별도 스위치(ENABLE_EROUM_CATALOG_SEARCH, 기본 꺼짐)가 켜진 PREPARE에서만 이로움 사이트를 읽기 전용으로 검색한다(12-29).
+  job = await withEroumDiscoveredCatalog(job, env, lookupEroum);
   const plan = planOrders(job);
   if (job.executionMode === "SUBMIT") {
     // 재실행 시 기존 결과부터 보존한다. 결과가 하나라도 있으면 자동 이어 제출하지 않는다.

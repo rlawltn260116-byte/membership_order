@@ -1,5 +1,5 @@
 // 비밀값 보관소 관리 명령. 값은 화면·로그·명령줄 인수에 나오지 않는다(입력은 숨김 프롬프트, 파일은 경로만 받음).
-// 사용법: node secret-vault-cli.mjs <import|verify|remove-plaintext|register|export-transfer> [옵션]
+// 사용법: node secret-vault-cli.mjs <import|verify|remove-plaintext|register|export-transfer|set-eroum-password> [옵션]
 import { readFileSync, writeFileSync, renameSync, rmSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import {
   defaultEnvFile, SECRET_KEYS, SUBMISSION_KEYS, TRANSFER_KEYS, presentKeys, MIN_PASSPHRASE_LENGTH, SecretVaultError, SafeError, vaultPathFor, parseEnvText,
   runDpapi, checkSecretValues, sameSecrets, readSecretVault, writeSecretVault, writeRestrictedFile, readPlaintextSecrets,
-  resolvePythonPath, encryptTransfer, decryptTransfer,
+  resolvePythonPath, encryptTransfer, decryptTransfer, replaceVaultSecret, eroumLoginMissing,
 } from './secret-vault.mjs';
 
 const USAGE = `비밀값 보관소(Windows DPAPI, 현재 계정 전용) 관리
@@ -18,7 +18,9 @@ const USAGE = `비밀값 보관소(Windows DPAPI, 현재 계정 전용) 관리
   remove-plaintext    [--env-file 경로] --confirm     보관소와 같은 값인지 확인한 뒤 worker.env의 비밀값 줄과 서비스 계정 파일 삭제
   register            [--env-file 경로] [--service-account-file 경로] [--transfer-file 경로] [--replace] [--without-submission-keys]
                                                       새 PC 등록. 값은 숨김 입력, 서비스 계정은 파일 지정(제출용 값 없이 준비 전용 등록 가능)
-  export-transfer     --out 경로 [--env-file 경로]     기존 PC에서 새 PC로 옮길 값(보필 비밀번호·최종 승인 코드·원장 키)을 암호 문구로 잠근 파일 생성`;
+  export-transfer     --out 경로 [--env-file 경로]     기존 PC에서 새 PC로 옮길 값(보필 비밀번호·최종 승인 코드·원장 키, 있으면 이로움 비밀번호)을 암호 문구로 잠근 파일 생성
+  set-eroum-password  [--env-file 경로] [--stdin]     보관소의 다른 값은 그대로 두고 EROUM_LOGIN_PASSWORD 하나만 추가·교체(쓰기 전 암호화된 그대로 백업)
+                                                      기본은 숨김 입력 두 번, --stdin은 파이프 입력(비대화형)일 때만`;
 
 const LEDGER_WARNING = [
   '[경고] B2B_SUBMISSION_LEDGER_KEY는 중복 주문 방지 원장의 키입니다.',
@@ -38,7 +40,7 @@ export function parseArgs(argv) {
   const [command, ...rest] = argv;
   const options = {};
   const valued = new Set(['--env-file', '--service-account-file', '--transfer-file', '--out']);
-  const flags = new Set(['--replace', '--confirm', '--without-submission-keys']);
+  const flags = new Set(['--replace', '--confirm', '--without-submission-keys', '--stdin']);
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (valued.has(arg)) {
@@ -79,6 +81,24 @@ export function promptHidden(label, { input = process.stdin, output = process.st
     input.on('data', onData);
     input.resume();
   });
+}
+
+// --stdin을 명시했을 때만 쓰는 비대화형 입력. 콘솔(TTY)에서는 거부해 입력이 화면에 보이지 않게 한다.
+// 끝의 줄바꿈 한 번만 떼고, 값 안의 줄바꿈·NUL·빈 값·4KB 초과는 거부한다. 값은 출력하지 않는다.
+export async function readStdinSecret(input = process.stdin, { limit = 4096 } = {}) {
+  if (input.isTTY) throw new CliError('--stdin은 파이프나 리디렉션 입력에만 씁니다. 직접 입력하려면 --stdin 없이 실행하세요(숨김 입력).');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of input) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    size += buffer.length;
+    if (size > limit) throw new CliError('표준입력 값이 너무 깁니다.');
+    chunks.push(buffer);
+  }
+  const text = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').replace(/\r?\n$/, '');
+  if (!text) throw new CliError('표준입력 값이 비었습니다. 바꾸지 않았습니다.');
+  if (/[\r\n\0]/.test(text)) throw new CliError('표준입력 값에 줄바꿈이 있습니다. 값 한 줄만 넣으세요. 바꾸지 않았습니다.');
+  return text;
 }
 
 export async function promptVisible(label, { input = process.stdin, output = process.stderr } = {}) {
@@ -174,6 +194,13 @@ export async function runCli(argv, io = {}) {
             say(`평문 잔여: ${keys.join(', ')}${vaultValues ? (same ? ' (보관소와 같음. remove-plaintext --confirm으로 지우세요)' : ' (보관소와 다른 값 있음. 어느 쪽이 맞는지 확인하세요)') : ''}`);
           } else say('평문 잔여: 없음');
         }
+        // 이로움 준비가 켜졌는데 로그인 값이 없으면 키 이름만 알린다(설치는 막지 않는다. 이로움 작업만 HOLD된다).
+        // 보관소가 있으면 평문의 비밀값 줄은 감시기가 무시하므로 보관소 값만 센다.
+        const settings = Object.fromEntries(Object.entries(config).filter(([key]) => !SECRET_KEYS.includes(key)));
+        const effective = vaultValues ? { ...settings, ...vaultValues } : vaultExists(vaultFile) ? settings : config;
+        const eroumMissing = eroumLoginMissing(effective);
+        if (eroumMissing.length) say(`이로움 준비: ENABLE_EROUM_HTTP_PREPARE가 켜져 있는데 로그인 값이 없습니다: ${eroumMissing.join(', ')} (이로움 작업은 로그인 없이 HOLD됩니다. ID는 worker.env, 비밀번호는 set-eroum-password)`);
+        else if (config.ENABLE_EROUM_HTTP_PREPARE === 'true') say('이로움 준비: 켜짐, 로그인 값 있음');
         const python = resolvePythonPath(config);
         say(pythonOk(python) ? `Python: ${python} (cryptography 확인됨)` : `Python: ${python} 확인 실패. Python 3.12와 requirements-http.txt를 설치하고 worker.env에 B2B_HTTP_PYTHON을 지정하세요(없으면 보필 준비가 HOLD됩니다).`);
         return code;
@@ -183,7 +210,7 @@ export async function runCli(argv, io = {}) {
         const vaultValues = readSecretVault(vaultFile, { dpapi });
         const plain = readPlaintextSecrets(envFile);
         const different = plaintextDifferences(plain, vaultValues);
-        if (different.length) throw new CliError(`보관소와 다른 평문 값이 있어 지우지 않았습니다: ${different.join(', ')}. import --replace 또는 register --replace로 맞춘 뒤 다시 실행하세요.`);
+        if (different.length) throw new CliError(`보관소와 다른 평문 값이 있어 지우지 않았습니다: ${different.join(', ')}. ${different.includes('EROUM_LOGIN_PASSWORD') ? 'EROUM_LOGIN_PASSWORD는 set-eroum-password로, 나머지는 ' : ''}import --replace 또는 register --replace로 맞춘 뒤 다시 실행하세요.`);
         const saFile = plain.fileServiceAccount !== undefined ? plain.serviceAccountFile : null;
         // 인라인 서비스 계정 JSON 줄도 지운다.
         const removeLines = new Set([...Object.keys(plain.inline), ...(plain.config.FIREBASE_SERVICE_ACCOUNT_FILE !== undefined ? ['FIREBASE_SERVICE_ACCOUNT_FILE'] : [])]);
@@ -245,6 +272,7 @@ export async function runCli(argv, io = {}) {
         say(`- ${presentKeys(values).length}개 값(${presentKeys(values).join(', ')})을 암호화했고 다시 풀어 입력값과 같음을 확인했습니다.`);
         const { absent } = checkSecretValues(values);
         if (absent.length) say(`- 제출용 값 없음(준비 전용, 제출은 워커가 HOLD): ${absent.join(', ')}. 나중에 register --replace로 모두 다시 등록하세요.`);
+        if (!values.EROUM_LOGIN_PASSWORD) say('- 이로움 비밀번호 없음(선택). 이로움 준비를 켤 때 set-eroum-password로 추가하세요.');
         say(`- 내려받은 서비스 계정 파일(${resolve(saPath)})은 연결 확인 뒤 직접 지우세요.`);
         say('- worker.env(비밀이 아닌 설정)에 SECRET_STORE=dpapi가 있는지 확인하고 verify → 감시기 설치 순서로 진행하세요.');
         return 0;
@@ -268,6 +296,26 @@ export async function runCli(argv, io = {}) {
         say(`이전 파일 생성: ${out} (담긴 값: ${moving.join(', ')})`);
         say('- 서비스 계정 키와 GitHub 토큰은 담지 않았습니다. 새 PC에서 새로 발급하세요.');
         say('- USB 등으로 옮기고, 암호 문구는 다른 경로로 전달하세요. 새 PC 등록이 끝나면 이 파일과 복사본을 지우세요.');
+        return 0;
+      }
+      case 'set-eroum-password': {
+        const key = 'EROUM_LOGIN_PASSWORD';
+        if (!vaultExists(vaultFile)) throw new CliError('보관소가 없습니다. 평문 worker.env에 비밀번호를 두지 말고 먼저 import 또는 register로 보관소를 만드세요.');
+        // 값을 받기 전에 보관소가 이 PC·계정에서 풀리는지 먼저 확인한다.
+        readSecretVault(vaultFile, { dpapi });
+        const value = options.stdin ? await (io.readStdin || readStdinSecret)(io.stdin || process.stdin) : await askTwice(hidden, key);
+        const result = replaceVaultSecret(vaultFile, key, value, { dpapi });
+        if (!result.changed) say(`${key}: 보관소의 값과 같아 바꾸지 않았습니다.`);
+        else {
+          say(`${key}를 ${result.replaced ? '교체' : '추가'}했습니다: ${vaultFile}`);
+          say(`- 쓰기 전 백업(암호화된 그대로, 현재 사용자·SYSTEM만 접근): ${result.backup}`);
+          say(`- 다시 풀어 나머지 ${result.kept.length}개 값(${result.kept.join(', ')})이 모두 이전과 같음을 확인했습니다.`);
+          if (result.kept.includes('B2B_SUBMISSION_LEDGER_KEY')) say('- 중복 주문 방지 원장 키(B2B_SUBMISSION_LEDGER_KEY)는 바뀌지 않았습니다.');
+          say('- 감시기를 다시 시작하고 verify와 이로움 금액 확인 한 건으로 확인한 뒤 백업 파일을 지우세요.');
+        }
+        const config = existsSync(envFile) ? parseEnvText(readFileSync(envFile, 'utf8')) : {};
+        if (!String(config.EROUM_LOGIN_ID || '')) say('- worker.env에 EROUM_LOGIN_ID가 없습니다. 비밀이 아닌 설정이라 worker.env에 직접 적어야 이로움 로그인이 됩니다.');
+        if (config[key] !== undefined) say(`- worker.env에 ${key} 평문 줄이 있습니다. 보관소가 있으면 감시기는 이 줄을 무시합니다. remove-plaintext로 지우세요.`);
         return 0;
       }
       case undefined: case 'help': case '--help':

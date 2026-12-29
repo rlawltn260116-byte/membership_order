@@ -18,6 +18,7 @@ from http_submission import submit_prepared, submit_vendor_allowed
 from http_amounts import quote_request, verify_eroum, verify_bofeel
 from bofeel_products import product_fields
 from bofeel_catalog_search import discovered_entries
+import eroum_catalog_search
 
 CATALOG = json.loads((Path(__file__).parent / 'data' / 'b2b-product-map.json').read_text(encoding='utf-8'))
 
@@ -25,7 +26,9 @@ CATALOG = json.loads((Path(__file__).parent / 'data' / 'b2b-product-map.json').r
 def check_mapping(vendor, row):
     mapping = row['mapping']
     # 보필은 보필몰 읽기 전용 검색으로 찾아 로컬에 저장한 연결표 확장도 같은 대조에 쓴다(기본 연결표가 우선, 12-29).
-    items = CATALOG[vendor] + (discovered_entries(os.environ, CATALOG[vendor]) if vendor == 'bofeel' else [])
+    # 이로움은 검색 스위치가 켜져 있을 때만 이로움 검색 확장을 같은 규칙으로 다시 검증해 쓴다(12-29).
+    items = CATALOG[vendor] + (discovered_entries(os.environ, CATALOG[vendor]) if vendor == 'bofeel' else
+                               eroum_catalog_search.discovered_entries(os.environ, CATALOG[vendor]) if vendor == 'eroum' else [])
     matches = [item for item in items if not item.get('holdReason') and item['model'] == mapping['model'] and
                (item.get('it_id') or item.get('goodsNo')) == mapping['productId'] and
                any(option['name'] == mapping['optionName'] and
@@ -447,7 +450,9 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
     prefix = 'EROUM' if vendor == 'eroum' else 'BOFEEL'
     username, password = env.get(prefix + '_LOGIN_ID'), env.get(prefix + '_LOGIN_PASSWORD')
     if not username or not password:
-        raise LoginError('업체 로그인 설정 누락')
+        # 없는 키 이름만 알린다(값 없음). 이름에는 숫자·@가 없어 화면 사유에 그대로 보인다.
+        missing = [key for key, value in ((prefix + '_LOGIN_ID', username), (prefix + '_LOGIN_PASSWORD', password)) if not value]
+        raise LoginError('업체 로그인 설정 누락: ' + ', '.join(missing))
     if not groups or len(groups) > 30 or sum(len(g['rows']) for g in groups) > 30:
         raise LoginError('실행당 준비 범위 초과')
     session = session_factory(vendor)
