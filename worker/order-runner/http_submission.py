@@ -3,6 +3,7 @@
 외부 호출은 queue 브리지에서만 연결한다. 모의 시험 외에는 실행하지 않는다.
 """
 import gzip
+import json
 import os
 import re
 import urllib.error
@@ -16,7 +17,7 @@ ENDPOINTS = {'eroum': 'https://eroumcare.com/shop/orderformupdate.php',
              'bofeel': 'https://bofeelmall.com/order/order_ps.php'}
 
 # 저장된 주문 폼에서 확인한 필드 이름만 사용한다. 새로운 필드는 자동으로 허용하지 않는다.
-EROUM_FIELDS = set('''checkUnload cp_id[] dc_id form_mb_id mb_order_approve od_addr1 od_addr2 od_addr3
+EROUM_FIELDS = set('''remote_area_fee_seen checkUnload cp_id[] dc_id form_mb_id mb_order_approve od_addr1 od_addr2 od_addr3
 od_addr_jibeon od_b_addr1 od_b_addr2 od_b_addr_jibeon od_b_hp od_b_name od_b_tel od_b_zip
 od_cp_id od_cp_price od_delivery_type od_email od_hp od_installation_cost od_memo od_name
 od_price od_send_cost od_send_cost2 od_settle_case od_tel od_zip org_od_price ot_location_addr1
@@ -41,7 +42,7 @@ totalMemberDcPrice totalMemberOverlapDcPrice visitAddress visitMemo visitName vi
 
 
 def submit_vendor_allowed(vendor, env):
-    return vendor == 'bofeel' and vendor in [value.strip() for value in env.get('B2B_HTTP_SUBMIT_VENDORS', '').split(',')]
+    return vendor in ('bofeel', 'eroum') and vendor in [value.strip() for value in env.get('B2B_HTTP_SUBMIT_VENDORS', '').split(',')]
 
 
 def read_bofeel_result(session, path, transport=None):
@@ -117,7 +118,7 @@ def bofeel_end_redirect(text):
     return query['orderNo'][0]
 
 
-def validate_request(vendor, url, method, fields, expected_fields, *, totals_verified=False):
+def validate_request(vendor, url, method, fields, expected_fields, *, totals_verified=False, submission=True):
     if vendor not in ENDPOINTS or url != ENDPOINTS[vendor] or method != 'POST':
         raise LoginError('최종 제출 주소·메서드 허용 목록 불일치')
     if fields != expected_fields or not totals_verified:
@@ -140,6 +141,19 @@ def validate_request(vendor, url, method, fields, expected_fields, *, totals_ver
             raise LoginError('최종 제출은 한 상품 행만 허용')
         if one(fields, 'od_settle_case') != '월 마감 정산' or one(fields, 'pen_type') != '0':
             raise LoginError('결제·일반주문 분기 미확인')
+        if submission:
+            for key, value in {'remote_area_fee_seen': '0', 'checkUnload': '0', 'dc_id': '',
+                               'od_installation_cost': '0', 'stock_status[]': 'normal',
+                               'od_delivery_type': 'delivery1', 'od_b_addr_jibeon': ''}.items():
+                if values(fields, key) != [value]:
+                    raise LoginError('이로움 첫 제출 범위·결제·신규 배송지 미확인')
+            if len(values(fields, 'mb_order_approve')) != 1 or not one(fields, 'mb_order_approve').strip() or one(fields, 'mb_order_approve').strip() == '0':
+                raise LoginError('이로움 주문 가능 상태 미확인')
+            if values(fields, 'od_send_cost2') not in ([], [''], ['0']) or values(fields, 'od_temp_point'):
+                raise LoginError('추가 배송비·포인트 미확인')
+            for key in ('cp_id[]', 'od_cp_id', 'sc_cp_id', 'cp_price[]', 'od_cp_price'):
+                if any(v not in ('', '0') for v in values(fields, key)):
+                    raise LoginError('쿠폰 미검증')
         required = ('od_b_name', 'od_b_tel', 'od_b_hp', 'od_b_zip', 'od_b_addr1')
     else:
         cart_ids = values(fields, 'cartSno[]')
@@ -172,13 +186,20 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
         raise LoginError('HTTP 최종 제출 잠금')
     if not session.authenticated or getattr(session, 'submission_attempted', False):
         raise LoginError('인증 미확인 또는 제출 재시도 금지')
+    if session.vendor == 'eroum' and env.get('EROUM_REFERENCE_PAYMENT_CONFIRMED') != 'true':
+        raise LoginError('기존 성공 주문 월 마감 정산 확인 필요')
     from http_amounts import validate_amount_snapshot
     validate_amount_snapshot(draft)
     url = ENDPOINTS[session.vendor]
     validate_request(session.vendor, url, 'POST', draft.fields, draft.expected_fields,
                      totals_verified=draft.report.get('submission_ready') is True)
     # 전송 전 조회 실패는 HOLD다. 전송 후 실패는 아래에서 UNKNOWN으로 멈춘다.
-    before = parse_order_numbers('bofeel', read_bofeel_result(session, '/mypage/order_list.php', transport))
+    if session.vendor == 'eroum':
+        from eroum_submission_contract import validate_draft
+        validate_draft(draft)
+        before = parse_order_numbers('eroum', read_eroum_result(session, '/shop/orderinquiry.php', transport))
+    else:
+        before = parse_order_numbers('bofeel', read_bofeel_result(session, '/mypage/order_list.php', transport))
     if not before:
         raise LoginError('주문내역 첫 페이지 식별자 미확인')
     if session.vendor == 'bofeel':
@@ -186,6 +207,8 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
     validate_amount_snapshot(draft)
     # 전송 전에 예약한다. 전송 후 어떤 예외도 재시도하지 않는다.
     session.submission_attempted = True
+    if session.vendor == 'eroum':
+        return submit_eroum(session, draft, before, transport)
     request = urllib.request.Request(url, data=urllib.parse.urlencode(draft.fields).encode(),
         method='POST', headers={'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                                 'Origin': session.origin, 'Referer': session.origin + ('/shop/simple_order.php' if session.vendor == 'eroum' else '/order/order.php')})
@@ -211,6 +234,87 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
                 if redirected:
                     return confirm_bofeel_result(session, redirected, before, transport)
             return {'state': 'UNKNOWN', 'diag': response_diag(text)}
+    except Exception as error:
+        return {'state': 'UNKNOWN', 'diag': 'EXC_' + type(error).__name__[:30]}
+
+
+def read_eroum_result(session, path, transport=None):
+    if path != '/shop/orderinquiry.php' and not re.fullmatch(r'/shop/orderinquiryview\.php\?od_id=\d{16}', path):
+        raise LoginError('이로움 결과 조회 경로 불일치')
+    request = urllib.request.Request(session.origin + path, headers={'Referer': session.origin + '/shop/orderinquiry.php'})
+    with (transport or session.opener.open)(request, timeout=30) as response:
+        if response.code != 200:
+            raise LoginError('이로움 결과 조회 실패')
+        text = response_text(response)
+        check_stop_signal(text)
+        if '로그아웃' not in text:
+            raise LoginError('이로움 결과 인증 미확인')
+        return text
+
+
+def response_text(response):
+    raw = response.read()
+    if response.headers.get('Content-Encoding', '').lower() == 'gzip':
+        raw = gzip.decompress(raw)
+    return raw.decode(response.headers.get_content_charset() or 'utf-8', errors='replace')
+
+
+def eroum_candidate(target):
+    url = urllib.parse.urlsplit(urllib.parse.urljoin(ENDPOINTS['eroum'], target))
+    query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+    if (url.scheme != 'https' or url.netloc != 'eroumcare.com' or url.path != '/shop/orderinquiryview.php' or
+            url.fragment or set(query) != {'result', 'od_id', 'uid'} or
+            any(len(v) != 1 for v in query.values()) or query['result'] != ['Y'] or query['uid'] != [''] or
+            not re.fullmatch(r'\d{16}', query['od_id'][0])):
+        return None
+    return query['od_id'][0]
+
+
+def submit_eroum(session, draft, before, transport=None):
+    """선행 AJAX도 제출 시도다. 이후 모든 실패는 UNKNOWN이며 정리·재전송하지 않는다."""
+    from eroum_order_detail import matches_detail
+    from http_cart import replace
+    send = transport or session.opener.open
+    headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+               'Origin': session.origin, 'Referer': session.origin + '/shop/simple_order.php'}
+    def post(path, fields, extra=None):
+        request = urllib.request.Request(session.origin + path, method='POST',
+            data=urllib.parse.urlencode(fields).encode(), headers={**headers, **(extra or {})})
+        try:
+            return send(request, timeout=30)
+        except urllib.error.HTTPError as error:
+            return error
+    try:
+        with post('/shop/ajax.simple_order.php', draft.fields, {'X-Requested-With': 'XMLHttpRequest',
+                  'Accept': 'application/json, text/javascript, */*; q=0.01'}) as response:
+            if response.code != 200:
+                return {'state': 'UNKNOWN', 'diag': 'PRECHECK_HTTP'}
+            try:
+                data = json.loads(response_text(response), parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+            except ValueError:
+                return {'state': 'UNKNOWN', 'diag': 'PRECHECK_JSON'}
+            # 브라우저는 본문 키를 쓰지 않는다. 알려진 오류 표지에는 보수적으로 멈춘다.
+            if isinstance(data, dict) and (data.get('status') is False or data.get('error') or
+                    isinstance(data.get('data'), dict) and data['data'].get('remote_area_requote')):
+                return {'state': 'UNKNOWN', 'diag': 'PRECHECK_ERROR'}
+        with post('/shop/orderformupdate.php', replace(draft.fields, 'checkUnload', '1')) as response:
+            if response.code in (302, 303):
+                number = eroum_candidate(response.headers.get('Location', ''))
+            elif response.code == 200:
+                text = response_text(response)
+                targets = re.findall(r'location(?:\.href\s*=|\.replace\s*\(|\s*=)\s*[\'"]([^\'"]+)[\'"]', text)
+                number = eroum_candidate(targets[0]) if len(targets) == 1 and not re.search(r'\balert\s*\(', text) else None
+            else:
+                number = None
+        if not number:
+            return {'state': 'UNKNOWN', 'diag': 'FINAL_RESPONSE'}
+        detail = read_eroum_result(session, '/shop/orderinquiryview.php?od_id=' + number, transport)
+        if not matches_detail(detail, number, draft.fields):
+            return {'state': 'UNKNOWN', 'diag': 'CONFIRM_DETAIL'}
+        after = parse_order_numbers('eroum', read_eroum_result(session, '/shop/orderinquiry.php', transport))
+        if number in before or number not in after:
+            return {'state': 'UNKNOWN', 'diag': 'CONFIRM_LIST'}
+        return {'state': 'SUBMITTED', 'orderNumber': number}
     except Exception as error:
         return {'state': 'UNKNOWN', 'diag': 'EXC_' + type(error).__name__[:30]}
 

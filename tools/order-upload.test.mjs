@@ -438,6 +438,20 @@ test('주문하기는 승인 코드·최신 정상 보필 결과만 허용하며
   assert.doesNotMatch(html, /2단계 · 주문하기/);
 });
 
+test('이로움 한 행도 월 마감 정산·설치비·도서산간비가 확인된 보고서로 검토 수락과 주문 확정이 된다', async () => {
+  const app=await screen();app.render();
+  const value={ id:'eroum-confirm',filename:'모의.xlsx',sourceSystem:'이로움',status:'AWAITING_REVIEW',
+    selectedSheet:'발주',sourceWorkbook:{filename:'모의.xlsx',sheets:[{name:'발주',state:'visible'}]},
+    rows:[{lineNo:1,sourceSheet:'발주',sourceSystem:'이로움',productName:'DYJ-03',quantity:1,status:'READY'}],
+    report:{totalRows:1,successRows:1,failedRows:0,holdRows:0,canSubmit:true,transport:'HTTP',finishedAt:new Date().toISOString(),
+      details:[{lineNo:1,vendor:'eroum',status:'READY',reason:'결제: 월 마감 정산, 설치비 0원, 도서산간비 0원',
+        settlePrice:100,deliveryCharge:0,paymentMethod:'월 마감 정산',installationCharge:0,remoteAreaCharge:0}]} };
+  app.saved.push(value);await app.context.screenActions.openJob(value.id);app.render();
+  await app.context.screenActions.queueFinalSubmission('모의승인');
+  assert.deepEqual(app.writes.map(([,patch])=>patch.status),['REVIEWED','SUBMIT_QUEUED']);
+  assert.equal(app.saved[0].dashboardReview.finalSubmissionApproved,true);
+});
+
 test('보필 1주문은 금액 확인→주문하기 한 번으로 검토·내용 승인→모의 HTTP 제출→원장·주문번호 기록을 끝까지 거친다', async () => {
   const app = await screen(); app.render();
   const filename = '20261113_보필_모의.xlsx';

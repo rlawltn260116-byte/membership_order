@@ -22,15 +22,16 @@ const safeDetail = (value) => ({ lineNo: value.lineNo, status: value.status, rea
   ...(value.orderGroup !== undefined ? { orderGroup: value.orderGroup } : {}),
   ...(value.addressMode !== undefined ? { addressMode: value.addressMode } : {}),
   // 결제금액·배송비는 숫자만 남긴다. 1단계 값은 승인 증명에, 2단계 값은 승인 금액 대조에 쓴다.
-  ...(approvedAmount(value) ? approvedAmount(value) : {}),
+  ...Object.fromEntries(['settlePrice','deliveryCharge'].filter(k => Number.isSafeInteger(value[k]) && value[k] >= 0).map(k => [k,value[k]])),
   ...Object.fromEntries(['installationCharge','remoteAreaCharge'].filter(k => Number.isSafeInteger(value[k]) && value[k] >= 0).map(k => [k,value[k]])),
+  ...(value.paymentMethod === '월 마감 정산' ? { paymentMethod: value.paymentMethod } : {}),
   submissionReady: value.submissionReady === true });
 
 export async function runQueueVendor(vendor, groups, { env = process.env, spawn = nodeSpawn, onPrepared, submitMode = false, timeoutMs = 180_000 } = {}) {
   if (env.LOCAL_LOGIN_BLOCKED === 'true') return { details: [], reason: '로그인 확인이 필요하여 자동 주문을 멈췄습니다.' };
   if ((!['bofeel', 'eroum'].includes(vendor)) ||
-      (vendor === 'eroum' && (submitMode || env.ENABLE_EROUM_HTTP_PREPARE !== 'true')) ||
-      (submitMode && !httpSubmitAllowed(vendor, env))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체이거나 이로움 준비 기능이 꺼져 있습니다." };
+      (vendor === 'eroum' && env.ENABLE_EROUM_HTTP_PREPARE !== 'true') ||
+      (submitMode && (env.ENABLE_B2B_HTTP_SUBMIT !== 'true' || !httpSubmitAllowed(vendor, env)))) return { details: [], reason: "HTTP 제출 허용 업체 목록에 없는 업체이거나 준비·제출 기능이 꺼져 있습니다." };
   if (env.ENABLE_B2B_HTTP_CART !== "true") return { details: [], reason: "HTTP 준비 기능이 꺼져 있습니다." };
   // 없는 키 이름만 알린다(값은 담지 않는다).
   const missingLogin = (CREDENTIAL_SECRETS[vendor] ?? []).filter((key) => !env[key]);
@@ -56,6 +57,7 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
     try {
       const childEnv = childEnvironment(vendor, env);
       if (vendor === 'eroum') childEnv.ENABLE_EROUM_HTTP_PREPARE = env.ENABLE_EROUM_HTTP_PREPARE;
+      if (vendor === 'eroum' && submitMode) childEnv.EROUM_REFERENCE_PAYMENT_CONFIRMED = env.EROUM_REFERENCE_PAYMENT_CONFIRMED;
       // 보필몰 검색으로 찾은 연결표 확장 파일. 상품 연결 정보만 있고 파이썬이 같은 규칙으로 다시 검증한다.
       if (vendor === 'bofeel') childEnv.B2B_DISCOVERED_CATALOG = discoveredCatalogPath(env);
       // 이로움 검색 확장은 검색 스위치가 켜져 있을 때만 넘기고 Python도 스위치를 다시 확인한다(12-29).
@@ -95,13 +97,15 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
           const expected = groups.flatMap((g) => g.rows).map((r) => r.lineNo);
           const details = Array.isArray(event.details) ? event.details : [];
           const valid = details.length === expected.length && details.every((d) => expected.includes(d.lineNo) && ["READY", "HOLD", "FAILED"].includes(d.status) && typeof d.reason === "string") && new Set(details.map((d) => d.lineNo)).size === details.length;
-          prepared = { details: valid ? details.map(d => safeDetail(vendor === 'eroum' ? { ...d, submissionReady: false } : d)) : [],
+          prepared = { details: valid ? details.map(d => safeDetail(d)) : [],
             preparationReady: valid && details.every(d => d.status === 'READY') && event.cartVerified === true && event.preparationReady === true,
-            submissionReady: vendor === 'bofeel' && valid && details.every((d) => d.status === "READY") && event.cartVerified === true && event.submissionReady === true,
+            submissionReady: valid && details.every((d) => d.status === "READY") && event.cartVerified === true &&
+              (vendor === 'eroum' ? (submitMode ? event.submissionReady === true : event.preparationReady === true) && groups.length === 1 &&
+                groups[0].rows.length === 1 && details.every(d => approvedAmount({ ...d, vendor: 'eroum' })) : event.submissionReady === true),
             sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: typeof event.reason === "string" ? event.reason : "HTTP 준비를 완료하지 못했습니다." };
           if (Array.isArray(event.sourceKeys)) prepared.sourceKeys = event.sourceKeys;
           handling = (async () => {
-            if (onPrepared && vendor === 'bofeel') {
+            if (onPrepared && submitMode) {
               prepared.submission = await onPrepared(prepared, async () => await new Promise((done) => {
                 submitted = done;
                 commandSent = true;
@@ -192,10 +196,10 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
   for (const vendor of ["eroum", "bofeel"]) {
     const groups = plan.groups.filter((g) => g.vendor === vendor);
     if (!groups.length) continue;
-    if (vendor === 'eroum') canSubmit = false;
-    if (vendor !== "bofeel" && (job.executionMode !== 'PREPARE' || env.ENABLE_EROUM_HTTP_PREPARE !== 'true')) {
+    if (vendor === 'eroum' && (job.rows.length !== 1 || plan.groups.length !== 1)) canSubmit = false;
+    if (vendor !== "bofeel" && env.ENABLE_EROUM_HTTP_PREPARE !== 'true') {
       canSubmit = false;
-      details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움 HTTP 준비 기능이 꺼져 있습니다. 기존 Playwright 경로 또는 준비 설정을 확인하세요." }))));
+      details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움 HTTP 준비 기능이 꺼져 있습니다. 준비 설정을 확인하세요." }))));
       continue;
     }
     // 전체 작업 승인은 유지하고, 제출 프로세스는 배송지마다 순서대로 끝낸다.
@@ -234,6 +238,7 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
         else Object.assign(detail, { status: "HOLD", submissionState: submission?.state || "HOLD", reason: submission?.reason || result.reason || "제출 필드 검증 미완료로 HTTP 제출을 잠갔습니다." });
       }
       details.push(detail);
+      if (vendor === 'eroum' && !approvedAmount(detail)) canSubmit = false;
     }
     stopped = job.executionMode === "SUBMIT" && result.submission?.state !== "SUBMITTED";
     canSubmit = canSubmit && result.submissionReady === true && env.ENABLE_B2B_HTTP_SUBMIT === "true" && httpSubmitAllowed(vendor, env);

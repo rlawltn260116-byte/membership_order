@@ -604,11 +604,11 @@ test("제출 잠금과 준비 미완료는 원장·전송 전 차단한다", asy
   assert.equal(called, 0);
 });
 
-test("HTTP 큐는 보필만 준비하고 이로움은 Playwright를 안내하며 제출 꺼짐은 전송하지 않는다", async () => {
+test("HTTP 큐는 설정이 꺼진 이로움을 보류하고 보필을 유지하며 제출 꺼짐은 전송하지 않는다", async () => {
   const value = job([row(), row({ lineNo: 2, orderId: "SO1234567891", sourceSystem: "보필", productName: "BFSH10" })]); const vendors = [];
   const result = await prepareHttpJob(value, { env: {}, runVendor: async (vendor, groups) => { vendors.push(vendor); return { submissionReady: false, details: groups.flatMap((g) => g.rows.map((r) => ({ lineNo: r.lineNo, status: "READY", reason: "모의 준비" }))) }; } });
   assert.deepEqual(vendors, ["bofeel"]); assert.equal(result.details.length, 2); assert.equal(result.canSubmit, false);
-  assert.match(result.details[0].reason, /Playwright/);
+  assert.match(result.details[0].reason, /준비 설정/);
   const disabled = await runQueueVendor("bofeel", [], { env: {}, spawn: () => assert.fail("프로세스 실행 금지") });
   assert.equal(disabled.details.length, 0);
 });
@@ -631,7 +631,7 @@ test("스위치·승인·원장 중복·행 잠금·복수 주문은 각각 전�
   }
 });
 
-test("허용 업체 목록은 빈 값·다른 업체·대소문자 차이를 거부하고 이로움 HTTP 전환도 거부한다", async () => {
+test("허용 업체 목록은 정확히 대조하고 이로움은 기존 결제 확인 전 보류하며 HTTP만 사용한다", async () => {
   const { value, env } = approved();
   for (const vendors of [undefined, "", "eroum", "BOFEEL", "bofeel-extra"]) {
     const flags = { ...env, B2B_HTTP_SUBMIT_VENDORS: vendors };
@@ -641,11 +641,11 @@ test("허용 업체 목록은 빈 값·다른 업체·대소문자 차이를 거
   }
   assert.equal(submissionProblem(value, { ...env, B2B_HTTP_SUBMIT_VENDORS: " other, bofeel " }), null);
   const eroum = { ...value, sourceSystem: "이로움", rows: [row()] };
-  assert.match(submissionProblem(eroum, { ...env, B2B_HTTP_SUBMIT_VENDORS: "eroum,bofeel" }), /허용 업체/);
+  assert.match(submissionProblem(eroum, { ...env, B2B_HTTP_SUBMIT_VENDORS: "eroum,bofeel" }), /월 마감 정산/);
   const previous = process.env.B2B_ORDER_TRANSPORT;
   try {
     process.env.B2B_ORDER_TRANSPORT = "http";
-    assert.equal(usesHttp(eroum), false);
+    assert.equal(usesHttp(eroum), true);
     assert.equal(usesHttp(value), true);
   } finally {
     if (previous === undefined) delete process.env.B2B_ORDER_TRANSPORT;
@@ -894,6 +894,7 @@ test("제출 실행은 묶음별 승인 금액을 Python에 넘기고 금액이 
 
 test("운영 페이지와 워커는 같은 규칙으로 행별 승인 금액 존재와 묶음 내 일치를 확인한다", () => {
   const value = job([row({ sourceSystem: "보필", productName: "BFSH10" }), row({ sourceSystem: "보필", productName: "BFSH10", lineNo: 2, address: "시험로 2" })]);
+  value.sourceSystem = '보필';
   assert.match(approvalAmountProblem(value), /1단계 금액/);
   value.report = { details: [{ lineNo: 1, orderGroup: 1, vendor: "bofeel", ...AMOUNT }, { lineNo: 2, orderGroup: 2, vendor: "bofeel", settlePrice: 30000, deliveryCharge: 0 }] };
   assert.equal(approvalAmountProblem(value), null);

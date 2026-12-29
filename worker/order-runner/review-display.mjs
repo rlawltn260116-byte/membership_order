@@ -30,7 +30,8 @@ export function reviewGroups(details = [], rows = []) {
     // 승인 증명에 묶이는 숫자 필드(settlePrice·deliveryCharge)를 우선 표시한다. 숫자가 없는 구형 보고서만 문구 금액을 쓴다.
     // 숫자와 문구가 다르면 충돌로 표시한다(주문하기 차단은 approvalAmountProblem이 맡는다).
     const amounts = group.entries.flatMap(({ detail }) => {
-      const numeric = approvedAmount(detail);
+      // HOLD된 설치비·도서산간비도 표시한다. 제출 허용 검사는 별도다.
+      const numeric = approvedAmount({ settlePrice: detail.settlePrice, deliveryCharge: detail.deliveryCharge });
       const text = textAmounts(detail);
       if (!numeric) return text;
       const value = { total: numeric.settlePrice, fee: numeric.deliveryCharge,

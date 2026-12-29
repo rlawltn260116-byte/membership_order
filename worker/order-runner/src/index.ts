@@ -472,62 +472,7 @@ async function reserveTrustedSubmissionRequest(requestId: string, sourceKey?: st
 }
 
 async function submitEroumOrder(page: Page, jobId: string, lineNo: number, requestId: string, sourceKey: string): Promise<{ ok: true; orderNumber: string; submittedAt: string } | { ok: false; reason: string }> {
-  const form = page.locator("#simple_order");
-  const candidates = form.locator('button[type="submit"]:visible, input[type="submit"]:visible');
-  let finalButton = candidates.nth(-1);
-  for (let index = 0; index < await candidates.count(); index += 1) {
-    const candidate = candidates.nth(index);
-    const label = normalizeSpaces((await candidate.getAttribute("value")) ?? (await candidate.innerText().catch(() => "")));
-    if (/주문|결제|확정/.test(label)) {
-      finalButton = candidate;
-      break;
-    }
-  }
-  if (await candidates.count() === 0 || !(await finalButton.count())) {
-    return { ok: false, reason: "이로움 주문서에서 최종 주문 버튼을 찾지 못했습니다. 실제 주문은 실행하지 않았습니다." };
-  }
-
-  const trustedReservation = await reserveTrustedSubmissionRequest(requestId, sourceKey);
-  if (!trustedReservation.ok) return trustedReservation;
-  const reservation = await reserveSubmission(jobId, lineNo);
-  if (!reservation.reserved) {
-    if (reservation.value.state === "SUBMITTED" && reservation.value.orderNumber && reservation.value.submittedAt) {
-      return { ok: true, orderNumber: reservation.value.orderNumber, submittedAt: reservation.value.submittedAt };
-    }
-    return { ok: false, reason: "이 주문은 이전 제출 시도가 완료되지 않았거나 결과 확인이 필요합니다. 중복 주문 방지를 위해 자동 재시도하지 않았습니다." };
-  }
-
-  const submissionRef = database.ref(`${queuePath}/${jobId}/submission/rows/${lineNo}`);
-  const candidateOrderNumber = new URL(page.url()).searchParams.get("od_id") ?? "";
-  try {
-    page.once("dialog", (dialog) => dialog.accept());
-    const beforeUrl = page.url();
-    await finalButton.click();
-    await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => undefined);
-    const afterUrl = page.url();
-    const formStillPresent = await page.locator("#simple_order").count() > 0;
-    const bodyText = normalizeSpaces(await page.locator("body").innerText());
-    const successText = /주문(?:이|이 정상적으로)?\s*(?:완료|접수)|주문\s*번호/.test(bodyText);
-    if ((afterUrl === beforeUrl && formStillPresent) || (!successText && formStillPresent)) {
-      const reason = "최종 버튼 실행 후 주문 완료 화면을 확인하지 못했습니다. 이로움 주문관리에서 주문번호를 확인하기 전에는 재실행하지 마세요.";
-      await submissionRef.update({ state: "UNKNOWN", reason, resultUrl: afterUrl });
-      return { ok: false, reason };
-    }
-    const bodyOrderNumber = bodyText.match(/주문\s*번호\s*[:：]?\s*([A-Za-z0-9-]{8,})/)?.[1] ?? "";
-    const orderNumber = bodyOrderNumber || new URL(afterUrl).searchParams.get("od_id") || candidateOrderNumber;
-    if (!orderNumber) {
-      const reason = "주문 완료 화면은 확인했지만 주문번호를 읽지 못했습니다. 이로움 주문관리에서 확인이 필요합니다.";
-      await submissionRef.update({ state: "UNKNOWN", reason, resultUrl: afterUrl });
-      return { ok: false, reason };
-    }
-    const submittedAt = now();
-    await submissionRef.update({ state: "SUBMITTED", submittedAt, orderNumber, resultUrl: afterUrl });
-    return { ok: true, orderNumber, submittedAt };
-  } catch (error) {
-    const reason = `최종 제출 중 결과가 불명확해졌습니다: ${error instanceof Error ? error.message : "알 수 없는 오류"}. 중복 주문 방지를 위해 자동 재시도하지 않습니다.`;
-    await submissionRef.update({ state: "UNKNOWN", reason, resultUrl: page.url() }).catch(() => undefined);
-    return { ok: false, reason };
-  }
+  return { ok: false, reason: "이로움 Playwright 실제 제출은 영구 차단되었습니다. 승인된 HTTP 경로만 사용하세요." };
 }
 
 async function prepareEroumRow(page: Page, row: OrderRow, index: number, jobId: string, submitApproved: boolean, submissionRequestId: string, sourceJob: OrderJob): Promise<WorkerDetail> {

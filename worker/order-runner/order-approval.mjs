@@ -3,8 +3,19 @@
 // 1단계(금액 확인) 보고서의 행별 결제금액·배송비. 사람이 본 금액을 승인 증명과 2단계 대조에 묶는다.
 export function approvedAmount(detail) {
   const settlePrice = detail?.settlePrice, deliveryCharge = detail?.deliveryCharge;
-  return Number.isSafeInteger(settlePrice) && settlePrice >= 0 && Number.isSafeInteger(deliveryCharge) && deliveryCharge >= 0
-    ? { settlePrice, deliveryCharge } : null;
+  if (!(Number.isSafeInteger(settlePrice) && settlePrice >= 0 && Number.isSafeInteger(deliveryCharge) && deliveryCharge >= 0)) return null;
+  if (detail?.vendor === 'eroum') {
+    if (detail.paymentMethod !== '월 마감 정산' || detail.installationCharge !== 0 || detail.remoteAreaCharge !== 0) return null;
+    return { settlePrice, deliveryCharge, installationCharge: 0, remoteAreaCharge: 0, paymentMethod: detail.paymentMethod };
+  }
+  return { settlePrice, deliveryCharge };
+}
+
+const isEroum = value => ['이로움', 'THK', 'THKC', 'eroum'].includes(String(value ?? '').trim());
+function amountFor(job, lineNo) {
+  const detail = detailFor(job, lineNo);
+  const row = job.rows?.find((r, i) => (r.lineNo ?? i + 1) === lineNo);
+  return approvedAmount(isEroum(row?.sourceSystem) || isEroum(job.sourceSystem) ? { ...detail, vendor: 'eroum' } : detail);
 }
 
 function detailFor(job, lineNo) {
@@ -16,9 +27,9 @@ function detailFor(job, lineNo) {
 // 한 배송지 묶음의 모든 행이 같은 1단계 금액을 가져야 한다. 없거나 다르면 null(제출 보류).
 export function groupApprovedAmount(job, lineNos) {
   if (!Array.isArray(lineNos) || !lineNos.length) return null;
-  const amounts = lineNos.map(lineNo => approvedAmount(detailFor(job, lineNo)));
+  const amounts = lineNos.map(lineNo => amountFor(job, lineNo));
   if (amounts.some(amount => !amount)) return null;
-  return amounts.every(amount => amount.settlePrice === amounts[0].settlePrice && amount.deliveryCharge === amounts[0].deliveryCharge)
+  return amounts.every(amount => JSON.stringify(amount) === JSON.stringify(amounts[0]))
     ? amounts[0] : null;
 }
 
@@ -34,7 +45,7 @@ export function approvalAmountProblem(job) {
   for (const [index, row] of rows.entries()) {
     const lineNo = row?.lineNo ?? index + 1;
     const detail = detailFor(job, lineNo);
-    const amount = approvedAmount(detail);
+    const amount = amountFor(job, lineNo);
     if (!amount) return APPROVED_AMOUNT_MISSING;
     // 화면 문구에 적힌 금액이 승인 대상 숫자와 다르면 사람이 본 금액과 승인 금액이 어긋난 것이라 막는다.
     for (const match of String(detail.reason ?? "").matchAll(/결제금액\s+([\d,]+)원,\s*배송비\s+([\d,]+)원/g)) {
@@ -58,8 +69,8 @@ export function submissionContent(job) {
       (Array.isArray(data?.addressData) ? data.addressData : [])
         .map(item => [item?.roadAddress, item?.groundAddress, item?.zoneCode].map(value => String(value ?? "")))];
     // 1단계 결제금액·배송비를 고정 위치에 넣는다. 승인 뒤 보고서 금액이 바뀌면 증명이 맞지 않는다.
-    const amount = approvedAmount(detailFor(job, row.lineNo ?? index + 1));
-    const amountEvidence = amount ? [String(amount.settlePrice), String(amount.deliveryCharge)] : null;
+    const amount = amountFor(job, row.lineNo ?? index + 1);
+    const amountEvidence = amount ? [String(amount.settlePrice), String(amount.deliveryCharge), ...(isEroum(row.sourceSystem) || isEroum(job.sourceSystem) ? [String(amount.installationCharge), String(amount.remoteAreaCharge), amount.paymentMethod] : [])] : null;
     const source = row.sourceWorkbook;
     const centerSource = row.centerQueueId ? [String(row.centerQueueId), String(row.sourceLineNo ?? ''), String(row.selectedSheet ?? ''),
       String(source?.filename ?? ''), (source?.sheets || []).map(sheet => [String(sheet?.name ?? ''), String(sheet?.state ?? '')])] : null;

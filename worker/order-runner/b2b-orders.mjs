@@ -56,9 +56,9 @@ export function vendorFor(value) {
   return ({ 이로움: "eroum", THK: "eroum", THKC: "eroum", eroum: "eroum", 보필: "bofeel", bofeel: "bofeel" })[norm(value)] ?? null;
 }
 
-// 운영 HTTP 경로는 보필만 지원한다. 변수에 이로움을 넣어도 허용하지 않는다.
+// 제출 허용은 명시적인 업체 목록으로만 연다. 스위치와 승인은 별도로 검사한다.
 export function httpSubmitAllowed(vendor, env = process.env) {
-  return vendor === "bofeel" && String(env.B2B_HTTP_SUBMIT_VENDORS ?? "").split(",").map(value => value.trim()).includes(vendor);
+  return ['bofeel', 'eroum'].includes(vendor) && String(env.B2B_HTTP_SUBMIT_VENDORS ?? "").split(",").map(value => value.trim()).includes(vendor);
 }
 
 export function eroumPreparationJob(job, env = process.env) {
@@ -70,11 +70,19 @@ export function eroumPreparationJob(job, env = process.env) {
     job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && vendorFor(norm(row.sourceSystem) ? row.sourceSystem : source) === 'eroum');
 }
 
+export function eroumSubmissionJob(job, env = process.env) {
+  return env.ENABLE_B2B_HTTP_SUBMIT === 'true' && httpSubmitAllowed('eroum', env) &&
+    (job?.executionMode === 'SUBMIT' || job?.status === 'SUBMIT_QUEUED') &&
+    eroumPreparationJob({ ...job, executionMode: 'PREPARE', status: 'QUEUED' }, env);
+}
+
 export function runnableHttpJob(job, env = process.env) {
-  return bofeelOnlyJob(job) || eroumPreparationJob(job, env);
+  return bofeelOnlyJob(job) || eroumPreparationJob(job, env) || eroumSubmissionJob(job, env);
 }
 
 export function usesHttp(job, env = process.env) {
+  // 이로움은 항상 HTTP로만 간다. 꺼진 설정은 HTTP 경로에서 HOLD한다.
+  if (vendorFor(job.sourceSystem) === 'eroum' || job.rows?.some(row => vendorFor(row.sourceSystem) === 'eroum')) return true;
   return vendorFor(job.sourceSystem) === "bofeel" ||
     Boolean(job.rows?.length && job.rows.every(row => vendorFor(row.sourceSystem) === "bofeel")) || eroumPreparationJob(job, env);
 }
@@ -304,8 +312,10 @@ export function submissionProblem(job, env = process.env, time = Date.now()) {
   if (job.executionMode !== "SUBMIT" || job.claimedFromStatus !== "SUBMIT_QUEUED" || review.reviewedFromStatus !== "REVIEWED" || review.decision !== "ACCEPTED" || review.finalSubmissionApproved !== true) return "검토 완료와 운영 페이지 주문 확정 이력이 필요합니다.";
   const plan = planOrders(job);
   if (!plan.groups.length || plan.groups.some(group => !httpSubmitAllowed(group.vendor, env))) return "HTTP 제출 허용 업체 목록에 없는 업체입니다.";
+  if (plan.groups.some(group => group.vendor === 'eroum') &&
+      (env.ENABLE_EROUM_HTTP_PREPARE !== 'true' || env.EROUM_REFERENCE_PAYMENT_CONFIRMED !== 'true')) return '이로움 준비 설정과 기존 성공 주문의 월 마감 정산 확인이 필요합니다.';
   if (!job.rows?.length || plan.rows.some(row => row.status !== "READY") ||
-      (plan.groups[0].vendor !== "bofeel" && job.rows.length !== 1)) return "한 번에 검증된 배송지 주문 한 건만 제출할 수 있습니다.";
+      (plan.groups.some(group => group.vendor === 'eroum') && (job.rows.length !== 1 || plan.groups.length !== 1))) return "이로움 첫 제출은 한 배송지 한 상품 행만 가능합니다.";
   const key = env.FINAL_SUBMISSION_APPROVAL_KEY ?? "";
   const request = review.submissionRequestId ?? "";
   if (approvalTimeStatus(review.finalSubmissionApprovedAt, time) !== "ok") return "최종 승인이 만료되었거나 시각이 잘못되었습니다.";
@@ -353,7 +363,7 @@ export async function submitOnePrepared({ job, prepared, groupIndex = 0, env = p
   if (!rows.every(row => {
     const matches = preparedDetails.filter(detail => detail?.lineNo === row.lineNo);
     const current = matches.length === 1 ? approvedAmount(matches[0]) : null;
-    return current && current.settlePrice === approvedTotal.settlePrice && current.deliveryCharge === approvedTotal.deliveryCharge;
+    return current && JSON.stringify(current) === JSON.stringify(approvedTotal);
   })) return { state: "HOLD", reason: "주문서 결제금액·배송비가 승인한 1단계 금액과 다르거나 확인되지 않아 제출하지 않았습니다. 금액 확인을 다시 실행해 주세요." };
   const requestId = job.dashboardReview.submissionRequestId + (plan.groups.length > 1 ? `-group-${groupIndex + 1}` : "");
   if (!await reserveLedger(requestId, keys.length === 1 ? keys[0] : keys)) return { state: "HOLD", reason: "일회성 원장을 예약하지 못했거나 이미 사용한 행입니다." };

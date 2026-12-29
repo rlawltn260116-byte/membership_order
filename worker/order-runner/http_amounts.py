@@ -136,21 +136,21 @@ def expected_price(row, unit):
 def mark_verified(vendor, draft):
     from http_submission import ENDPOINTS, validate_request
     # 이로움 다품목 준비는 각 행의 필드 허용 목록을 검사한다. 최종 전송기의
-    # 단일 행 제한과 보필 전용 제출 허용 목록은 그대로 유지한다.
+    # 단일 행 제출 제한은 실제 전송 직전에 별도로 검사한다.
     validation_fields = draft.fields
     if vendor == 'eroum' and draft.report.get('remote_quote_verified') is True:
         if values(draft.fields, 'remote_area_fee_seen') != ['0']:
             raise LoginError('도서산간비 0원 견적 미확인')
-        # 새 필드는 화면에 표시된 견적값이며 동의가 아니다. 준비 검증에서만
-        # 분리하고 최종 전송기의 허용 필드는 확장하지 않는다.
+        # 준비 검증은 구형·다품목 계산도 유지한다. 실제 제출은 이 값 하나가
+        # 정확히 영이어야 하며 나머지 제출 전용 조건도 다시 검사한다.
         validation_fields = [(k,v) for k,v in draft.fields if k != 'remote_area_fee_seen']
     if vendor == 'eroum' and len(values(validation_fields, 'it_id[]')) > 1:
         for index in range(len(values(draft.fields, 'it_id[]'))):
             fields = [(k, v) for k, v in validation_fields if k not in ('it_id[]', 'io_id[]', 'ct_qty[]')]
             fields += [(k, values(validation_fields, k)[index]) for k in ('it_id[]', 'io_id[]', 'ct_qty[]')]
-            validate_request(vendor, ENDPOINTS[vendor], 'POST', fields, fields, totals_verified=True)
+            validate_request(vendor, ENDPOINTS[vendor], 'POST', fields, fields, totals_verified=True, submission=False)
     else:
-        validate_request(vendor, ENDPOINTS[vendor], 'POST', validation_fields, validation_fields, totals_verified=True)
+        validate_request(vendor, ENDPOINTS[vendor], 'POST', validation_fields, validation_fields, totals_verified=True, submission=False)
     draft.expected_fields = copy.deepcopy(draft.fields)
     draft.amount_snapshot = tuple(draft.fields)
     draft.amount_verified_at = time.monotonic()

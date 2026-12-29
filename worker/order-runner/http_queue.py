@@ -56,7 +56,7 @@ def check_sole_site_option(row, obj):
 
 
 class QueueSession(PreparationSession):
-    def __init__(self, vendor, *, trial_cart=False):
+    def __init__(self, vendor, *, trial_cart=False, submit_mode=False):
         super().__init__(vendor)
         self.catalog_count = 0
         self.catalog_time = 0
@@ -73,12 +73,19 @@ class QueueSession(PreparationSession):
             # CartSession은 여기서도 상품·선택 행·mode를 별도로 검사한다.
             if trial_cart:
                 allowed |= {('GET', '/shop/item.php'), ('POST', '/shop/itemcart.php'), ('POST', '/shop/cartupdate.php')}
+            if submit_mode and not trial_cart:
+                allowed |= {('POST', '/shop/ajax.simple_order.php'), ('POST', '/shop/orderformupdate.php'),
+                            ('GET', '/shop/orderinquiryview.php')}
             def paced_open(request, *args, **kwargs):
                 target = urllib.parse.urlsplit(request.full_url)
                 path = posixpath.normpath(urllib.parse.unquote(target.path))
                 if (target.scheme != 'https' or target.netloc != urllib.parse.urlsplit(self.origin).netloc or
                         target.fragment or path != target.path or (request.get_method(), path) not in allowed):
                     raise LoginError('이로움 준비 경로·메서드 허용 목록 불일치')
+                if path in ('/shop/ajax.simple_order.php', '/shop/orderformupdate.php'):
+                    fields = urllib.parse.parse_qs((request.data or b'').decode(), keep_blank_values=True)
+                    if target.query or 'clean' in fields or not getattr(self, 'submission_attempted', False):
+                        raise LoginError('이로움 제출 시도·정리 요청 금지')
                 if self.request_time is not None:
                     time.sleep(max(0, 1 - (time.monotonic() - self.request_time)))
                 self.request_time = time.monotonic()
@@ -155,6 +162,17 @@ class QueueSession(PreparationSession):
         if any(str(obj.get(k)) == '1' for k in ('is_buy', 'soldout_ck')):
             raise LoginError('상품 구매 불가 또는 품절')
         return obj
+
+    def check_purchase(self, mapping):
+        """검색 객체에는 없는 판매 제한을 사이트의 기존 상품 검사 요청으로 확인한다."""
+        key = ('purchase', mapping['productId'])
+        if key in self.read_once:
+            raise LoginError('상품 구매 검사 재요청 금지')
+        self.read_once.add(key)
+        data = json.loads(self.read_catalog_response([('it_id', mapping['productId'])]))
+        if not isinstance(data, dict) or any(type(data.get(k)) not in (str, int) or str(data.get(k)) != '0'
+                                             for k in ('is_buy', 'soldout_ck')):
+            raise LoginError('상품 구매 제한·품절 또는 검사 응답 미확인')
 
     def read_catalog_response(self, fields):
         # 고정 시험 준비 모듈의 송신 구현을 재사용하되 허용 검사를 확장한다.
@@ -235,6 +253,7 @@ def prepare_eroum_group(session, group, source, objects):
     report = {'valid': True, 'address_mode': 'new', 'submission_allowed': False,
               'submission_ready': False, 'totals_recalculated': False}
     draft = OrderDraft(fields, report)
+    draft.eroum_source = source
     draft.expected_fields = copy.deepcopy(fields)
     try:
         verify_eroum(session, draft, group, source, objects)
@@ -352,19 +371,25 @@ def draft_amounts(draft, vendor='bofeel'):
         if any(len(v) != 1 or not re.fullmatch(r'\d{1,15}', v[0]) for v in amounts):
             return None
         product, delivery, installation, extra = (int(v[0]) for v in amounts)
-        return {'settlePrice': product + delivery + installation + extra, 'deliveryCharge': delivery + extra}
+        return {'settlePrice': product + delivery + installation + extra, 'deliveryCharge': delivery + extra,
+                'installationCharge': installation, 'remoteAreaCharge': extra}
     settle, delivery = values(draft.fields, 'settlePrice'), values(draft.fields, 'totalDeliveryCharge')
     if len(settle) != 1 or len(delivery) != 1 or not re.fullmatch(r'\d{1,15}', settle[0]) or not re.fullmatch(r'\d{1,15}', delivery[0]):
         return None
     return {'settlePrice': int(settle[0]), 'deliveryCharge': int(delivery[0])}
 
 
-def check_approved_amount(draft, approved):
+def check_approved_amount(draft, approved, vendor='bofeel'):
     """2단계(제출) 주문서 금액이 사람이 승인한 1단계 금액과 같은지 본다. 다르면 제출 전에 HOLD한다."""
-    if (not isinstance(approved, dict) or set(approved) != {'settlePrice', 'deliveryCharge'} or
-            any(type(approved[k]) is not int or approved[k] < 0 for k in approved)):
+    keys = {'settlePrice', 'deliveryCharge'} | ({'installationCharge', 'remoteAreaCharge', 'paymentMethod'} if vendor == 'eroum' else set())
+    if (not isinstance(approved, dict) or set(approved) != keys or
+            any(type(approved[k]) is not int or approved[k] < 0 for k in keys - {'paymentMethod'})):
         raise LoginError('승인된 첫 단계 금액 정보 없음')
-    current = draft_amounts(draft)
+    current = draft_amounts(draft, vendor)
+    if vendor == 'eroum' and current is not None:
+        current['paymentMethod'] = one(draft.fields, 'od_settle_case')
+        if approved['paymentMethod'] != '월 마감 정산' or approved['installationCharge'] != 0 or approved['remoteAreaCharge'] != 0:
+            raise LoginError('이로움 첫 제출 결제·설치비·도서산간비 범위 초과')
     if current is None:
         raise LoginError('주문서 결제금액 형식 미확인')
     if current != approved:
@@ -427,10 +452,11 @@ def workbook_problem(group):
 
 
 def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPARE'):
-    if execution_mode == 'SUBMIT' and (env.get('ENABLE_B2B_HTTP_SUBMIT') != 'true' or not submit_vendor_allowed(vendor, env)):
+    if execution_mode == 'SUBMIT' and (env.get('ENABLE_B2B_HTTP_SUBMIT') != 'true' or not submit_vendor_allowed(vendor, env) or
+            vendor == 'eroum' and env.get('EROUM_REFERENCE_PAYMENT_CONFIRMED') != 'true'):
         emit({'event': 'prepared', 'submissionReady': False,
               'details': [{'lineNo': row['lineNo'], 'status': 'HOLD', 'vendor': vendor,
-                           'reason': 'HTTP 제출 스위치 또는 허용 업체 목록을 확인하지 못했습니다.'}
+                           'reason': 'HTTP 제출 스위치·허용 업체 목록·기존 결제방식 확인 설정을 확인하지 못했습니다.'}
                           for group in groups for row in group['rows']]})
         return
     problem = next((issue for group in groups if (issue := workbook_problem(group))), None)
@@ -455,7 +481,9 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
         raise LoginError('업체 로그인 설정 누락: ' + ', '.join(missing))
     if not groups or len(groups) > 30 or sum(len(g['rows']) for g in groups) > 30:
         raise LoginError('실행당 준비 범위 초과')
-    session = session_factory(vendor)
+    if vendor == 'eroum' and execution_mode == 'SUBMIT' and (len(groups) != 1 or len(groups[0]['rows']) != 1):
+        raise LoginError('이로움 첫 제출은 한 배송지 한 상품 행만 허용')
+    session = session_factory(vendor, submit_mode=True) if session_factory is QueueSession and execution_mode == 'SUBMIT' else session_factory(vendor)
     drafts = []
     stop_requested = False
     stage = 'LOGIN'
@@ -475,6 +503,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                     check_mapping(vendor, row)
                     key = row['mapping']['productId']
                     if key not in objects:
+                        if execution_mode == 'SUBMIT':
+                            session.check_purchase(row['mapping'])
                         objects[key] = session.catalog_object(row['mapping'])
         details = []
         interrupted = False
@@ -491,14 +521,21 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                     raise LoginError('금액·결제·동의 검증 보류')
                 amounts = draft_amounts(draft, vendor)
                 if execution_mode == 'SUBMIT':
-                    check_approved_amount(draft, group.get('approvedAmount'))
+                    check_approved_amount(draft, group.get('approvedAmount'), vendor)
+                    if vendor == 'eroum':
+                        from eroum_submission_contract import validate_draft
+                        from http_submission import validate_request, ENDPOINTS
+                        validate_draft(draft)
+                        validate_request(vendor, ENDPOINTS[vendor], 'POST', draft.fields, draft.expected_fields, totals_verified=True)
                 for row in group['rows']:
                     details.append({'lineNo': row['lineNo'], 'status': 'READY', 'productId': row['mapping']['productId'],
                         'quantity': row['quantity'], 'vendor': vendor, 'orderGroup': index + 1,
-                        'addressMode': group['addressMode'], 'submissionReady': vendor == 'bofeel', **(amounts or {}),
+                        'addressMode': group['addressMode'], 'submissionReady': vendor == 'bofeel' or execution_mode == 'SUBMIT', **(amounts or {}),
+                        **({'paymentMethod': one(draft.fields, 'od_settle_case')} if vendor == 'eroum' else {}),
                         'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.' +
                                   (f" 결제금액 {one(draft.fields, 'settlePrice')}원, 배송비 {one(draft.fields, 'totalDeliveryCharge')}원."
-                                   if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else '')})
+                                   if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else
+                                   f" 결제: 월 마감 정산, 설치비 {amounts['installationCharge']}원, 도서산간비 {amounts['remoteAreaCharge']}원." if vendor == 'eroum' and amounts else '')})
             except Exception as error:
                 interrupted = True
                 stop_requested = isinstance(error, StopSignalError)
@@ -518,7 +555,7 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
             session.get_cart().require_empty()
         preparation_ready = (not interrupted and len(groups) == len(drafts) and
                             all(d.report.get('submission_ready') is True for d in drafts))
-        submission_ready = preparation_ready and vendor == 'bofeel'
+        submission_ready = preparation_ready and (vendor == 'bofeel' or execution_mode == 'SUBMIT')
         emit({'event': 'prepared', 'details': details, 'submissionReady': submission_ready,
               'preparationReady': preparation_ready,
               'loginStop': stop_requested, 'loginStopReason': 'stop_signal' if stop_requested else 'uncertain',
@@ -552,6 +589,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
             for draft in drafts:
                 draft.clear()
                 draft.expected_fields.clear()
+                if hasattr(draft, 'eroum_source'):
+                    draft.eroum_source = ''
             session.clear()
 
 

@@ -1,4 +1,4 @@
-﻿export type ApprovedAmount = { settlePrice: number; deliveryCharge: number };
+﻿export type ApprovedAmount = { settlePrice: number; deliveryCharge: number; installationCharge?: number; remoteAreaCharge?: number; paymentMethod?: string };
 export function approvedAmount(detail: unknown): ApprovedAmount | null;
 export function groupApprovedAmount(job: unknown, lineNos: number[]): ApprovedAmount | null;
 export const APPROVED_AMOUNT_MISSING: string;

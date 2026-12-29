@@ -1,5 +1,6 @@
 export function sourceRowKey(vendor: string, row: unknown, job?: unknown): string;
 export function bofeelOnlyJob(job: { sourceSystem?: string; orderKind?: string; rows?: { sourceSystem?: string; orderKind?: string }[] } | null | undefined): boolean;
+export function eroumSubmissionJob(job: unknown, env?: NodeJS.ProcessEnv): boolean;
 export function eroumPreparationJob(job: unknown, env?: NodeJS.ProcessEnv): boolean;
 export function runnableHttpJob(job: unknown, env?: NodeJS.ProcessEnv): boolean;
 export function usesHttp(job: { sourceSystem?: string; rows?: { sourceSystem?: string }[] }, env?: NodeJS.ProcessEnv): boolean;

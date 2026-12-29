@@ -224,7 +224,7 @@ class EroumPreparationTests(unittest.TestCase):
         self.assertTrue(all(not r['submissionReady'] for r in report['details']))
         session.login.assert_called_once(); stdin.readline.assert_not_called()
 
-    def test_eroum_submit_is_blocked_even_with_forged_flags_before_login(self):
+    def test_eroum_submit_without_reference_confirmation_is_blocked_before_login(self):
         factory=Mock()
         with patch('sys.stdout',io.StringIO()):
             run('eroum',[group()],{'ENABLE_B2B_HTTP_SUBMIT':'true','B2B_HTTP_SUBMIT_VENDORS':'eroum'},session_factory=factory,execution_mode='SUBMIT')

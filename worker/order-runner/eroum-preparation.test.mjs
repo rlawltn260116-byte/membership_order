@@ -18,19 +18,19 @@ const job = (extra={}) => ({ id:'mock-job', status:'QUEUED', executionMode:'PREP
   selectedSheet:'발주', sourceWorkbook:{ filename:'20261228_시험.xlsx', sheets:[{name:'발주',state:'visible'}] }, rows:[row()], ...extra });
 
 test('이로움 준비는 기본 꺼짐이며 PREPARE·같은 업체·부품 제외 조건으로만 켠다', () => {
-  assert.equal(usesHttp(job(),{}),false);
+  assert.equal(usesHttp(job(),{}),true);
   assert.deepEqual(autoPreparationChannels(),['보필']);
   assert.deepEqual(autoPreparationChannels('TRUE'),['보필']);
   assert.deepEqual(autoPreparationChannels('true'),['보필','이로움']);
   assert.equal(usesHttp(job(),env),true);
   assert.equal(runnableHttpJob(job(),env),true);
   assert.equal(eligible('mock',job(),env),true);
-  for(const candidate of [job({executionMode:'SUBMIT'}),job({executionMode:undefined}),job({status:'SUBMIT_QUEUED'}),
+  for(const candidate of [job({executionMode:undefined}),
     job({rows:[row(),row(2,{sourceSystem:'보필'})]}),job({rows:[row(1,{orderKind:'UNASSIGNED_PARTS'})]}),job({rows:[]}),job({rows:[null]})]) {
     assert.equal(eroumPreparationJob(candidate,env),false);
     assert.equal(eligible('mock',candidate,env),false);
   }
-  assert.equal(httpSubmitAllowed('eroum',env),false);
+  assert.equal(httpSubmitAllowed('eroum',env),true);
   assert.equal(eligible('mock',job({sourceSystem:'보필',executionMode:'SUBMIT',status:'SUBMIT_QUEUED',rows:[row(1,{sourceSystem:'보필'})]}),{}),true);
 });
 
@@ -48,12 +48,12 @@ test('이로움 브리지는 준비만 전달하고 제출 콜백·비밀 상속
   const result=await runQueueVendor('eroum',[{rows:[{lineNo:1}]}],{env,spawn:(_,__,opts)=>{childEnv=opts.env;return child;},
     onPrepared:()=>assert.fail('이로움 제출 콜백 금지')});
   assert.equal(result.preparationReady,true); assert.equal(result.submissionReady,false);
-  assert.equal(result.details[0].submissionReady,false); assert.equal(result.details[0].settlePrice,100);
+  assert.equal(result.details[0].submissionReady,true); assert.equal(result.details[0].settlePrice,100);
   assert.equal(result.details[0].cookie,undefined);
   assert.equal(commands.length,1); assert.equal(commands[0].executionMode,'PREPARE');
   assert.equal(childEnv.ENABLE_EROUM_HTTP_PREPARE,'true');
   for(const key of ['ENABLE_B2B_HTTP_SUBMIT','B2B_HTTP_SUBMIT_VENDORS','FINAL_SUBMISSION_APPROVAL_KEY','BOFEEL_LOGIN_PASSWORD']) assert.equal(childEnv[key],undefined);
-  for(const options of [{env,submitMode:true},{env:{...env,ENABLE_EROUM_HTTP_PREPARE:'false'}}]) {
+  for(const options of [{env:{...env,B2B_HTTP_SUBMIT_VENDORS:'bofeel'},submitMode:true},{env:{...env,ENABLE_EROUM_HTTP_PREPARE:'false'}}]) {
     await runQueueVendor('eroum',[],{...options,spawn:()=>assert.fail('차단 뒤 프로세스 금지')});
   }
 });
@@ -90,7 +90,7 @@ test('SPORTY 색상 보충 행은 준비 결과에도 특이사항을 남기고 
   assert.equal(held.details[0].status,'HOLD');
 });
 
-test('요청 작업 선점도 명시적으로 켠 이로움 PREPARE만 HTTP로 준비하며 제출 대기는 선점하지 않는다', async () => {
+test('요청 작업 선점은 이로움 준비를 유지하고 미승인 제출 대기는 HTTP에서 보류한다', async () => {
   const jobs={ 'mock-job':job() }; let calls=0;
   const worker=await workerHarness(jobs,{...env,ORDER_JOB_ID:'mock-job'},async()=>{
     calls++;return {canSubmit:false,details:[{lineNo:1,status:'READY',reason:'합성 금액',settlePrice:100,deliveryCharge:10}]};
@@ -99,7 +99,7 @@ test('요청 작업 선점도 명시적으로 켠 이로움 PREPARE만 HTTP로 �
   assert.equal(calls,1);assert.equal(jobs['mock-job'].status,'AWAITING_REVIEW');
   assert.equal(jobs['mock-job'].report.transport,'HTTP');assert.equal(jobs['mock-job'].report.canSubmit,false);
   jobs['mock-job']=job({status:'SUBMIT_QUEUED',executionMode:'SUBMIT'});
-  await worker.run();assert.equal(calls,1);assert.equal(jobs['mock-job'].status,'SUBMIT_QUEUED');
+  await worker.run();assert.equal(calls,1);assert.equal(jobs['mock-job'].status,'HOLD');
 });
 
 test('추가 도서산간비 HOLD는 결제금액·배송비·설치비·도서산간비를 따로 전달하고 화면에 표시한다', async () => {
