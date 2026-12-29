@@ -86,6 +86,14 @@ class QueueSession(PreparationSession):
                     fields = urllib.parse.parse_qs((request.data or b'').decode(), keep_blank_values=True)
                     if target.query or 'clean' in fields or not getattr(self, 'submission_attempted', False):
                         raise LoginError('이로움 제출 시도·정리 요청 금지')
+                if path == '/js/remote_area_quote.js':
+                    from http_amounts import REMOTE_SCRIPT_PATTERN
+                    if not re.fullmatch(REMOTE_SCRIPT_PATTERN, path + '?' + target.query):
+                        raise LoginError('도서산간 견적 모듈 주소 변경')
+                if path == '/shop/orderinquiryview.php':
+                    from eroum_order_detail import detail_path_allowed
+                    if not detail_path_allowed(path + '?' + target.query):
+                        raise LoginError('이로움 상세 조회 질의 불일치')
                 if self.request_time is not None:
                     time.sleep(max(0, 1 - (time.monotonic() - self.request_time)))
                 self.request_time = time.monotonic()
@@ -95,18 +103,23 @@ class QueueSession(PreparationSession):
     def read_amount(self, path, fields):
         return quote_request(self, path, fields)
 
-    def read_remote_script(self):
+    def read_remote_script(self, path):
         if not self.authenticated or self.vendor != 'eroum':
             raise LoginError('도서산간 계산 소스 인증 미확인')
+        from http_amounts import REMOTE_SCRIPT_PATTERN
+        if not isinstance(path, str) or not re.fullmatch(REMOTE_SCRIPT_PATTERN, path):
+            raise LoginError('도서산간 견적 모듈 주소 변경')
+        if hasattr(self, 'remote_script') and self.remote_script_path != path:
+            raise LoginError('실행 중 도서산간 견적 모듈 주소 변경')
         if not hasattr(self, 'remote_script'):
             import urllib.request
-            from http_amounts import REMOTE_SCRIPT_PATH
-            request = urllib.request.Request(self.origin + REMOTE_SCRIPT_PATH)
+            request = urllib.request.Request(self.origin + path)
             with self.opener.open(request, timeout=30) as response:
                 self.trace.append({'method': 'GET', 'path': '/js/remote_area_quote.js', 'status': response.code})
                 if response.code != 200:
                     raise LoginError('도서산간 계산 소스 조회 실패')
                 self.remote_script = response.read().decode('utf-8')
+                self.remote_script_path = path
         return self.remote_script
 
     def bofeel_option(self, product_id, selected, mileage):
@@ -254,6 +267,7 @@ def prepare_eroum_group(session, group, source, objects):
               'submission_ready': False, 'totals_recalculated': False}
     draft = OrderDraft(fields, report)
     draft.eroum_source = source
+    draft.eroum_product_name = str(objects[rows[0]['mapping']['productId']].get('it_name', '')).strip()
     draft.expected_fields = copy.deepcopy(fields)
     try:
         verify_eroum(session, draft, group, source, objects)
@@ -591,6 +605,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 draft.expected_fields.clear()
                 if hasattr(draft, 'eroum_source'):
                     draft.eroum_source = ''
+                if hasattr(draft, 'eroum_product_name'):
+                    draft.eroum_product_name = ''
             session.clear()
 
 

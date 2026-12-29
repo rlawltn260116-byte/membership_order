@@ -165,20 +165,22 @@ def validate_amount_snapshot(draft):
         raise LoginError('금액·결제·동의 검증 만료 또는 초안 변경')
 
 
-# 분석한 견적 모듈 주소. 주문서가 다른 견적 모듈을 불러오면 해시가 같아도 HOLD한다.
-REMOTE_SCRIPT_PATH = '/js/remote_area_quote.js?v=261218-shared-help'
+# 버전은 캐시 키일 뿐이다. 경로·질의 형식을 고정하고 내용 해시는 렌더러에서 그대로 대조한다.
+REMOTE_SCRIPT_PATTERN = r'/js/remote_area_quote\.js\?v=[A-Za-z0-9._-]{1,64}'
 
 
-def remote_script_loaded(source):
-    srcs = [n.attrs.get('src', '') for n in Document(source).root.all('script') if 'remote_area' in n.attrs.get('src', '')]
-    paths = []
-    for src in srcs:
-        parts = urllib.parse.urlsplit(src)
-        if parts.scheme or parts.netloc:
-            if (parts.scheme, parts.netloc) != ('https', 'eroumcare.com'):
-                return False
-        paths.append(parts.path + ('?' + parts.query if parts.query else ''))
-    return [p for p in paths if 'remote_area_quote' in p] == [REMOTE_SCRIPT_PATH]
+def remote_script_path(source):
+    # 실제 주문서는 안내용 remote_area_fee_help.js도 함께 불러온다(12-29). 계산 모듈만 정확히 하나인지 센다.
+    srcs = [n.attrs.get('src', '') for n in Document(source).root.all('script') if 'remote_area_quote' in n.attrs.get('src', '')]
+    if len(srcs) != 1:
+        raise LoginError('도서산간 견적 모듈 개수 변경')
+    parts = urllib.parse.urlsplit(srcs[0])
+    path = parts.path + ('?' + parts.query if parts.query else '')
+    if ((parts.scheme, parts.netloc) not in (('', ''), ('', 'eroumcare.com'), ('https', 'eroumcare.com')) or
+            srcs[0] != srcs[0].strip() or parts.fragment or
+            not re.fullmatch(REMOTE_SCRIPT_PATTERN, path)):
+        raise LoginError('도서산간 견적 모듈 주소 변경')
+    return path
 
 
 def remote_fee(data):
@@ -237,14 +239,13 @@ def verify_eroum(session, draft, group, source, objects):
             raise LoginError('쿠폰·할인 식별자 또는 상품 할인 미검증')
     render_objects = list(objects.values()) if len(rows) > 1 else objects[mapping['productId']]
     remote = 'remote_area_quote.refresh();' in source
-    if remote and not remote_script_loaded(source):
-        raise LoginError('도서산간 견적 모듈 주소 변경')
+    script_path = remote_script_path(source) if remote else None
     if remote and values(fields, 'od_send_cost2') not in ([], [''], ['0']):
         # 새 공식은 이 옛 추가배송비 필드를 쓰지 않는다. 12-29 실제 주문서에는 입력칸 자체가 없고([]),
         # 인라인 계산은 이름만 읽고 합계에 더하는 줄은 주석이다. 있으면 빈 값·0 하나만 허용하고,
         # 0이 아닌 값이나 여러 개는 의미가 확인될 때까지 보류한다. 없는 필드를 만들지 않는다.
         raise LoginError('옛 추가배송비 필드 값 미확인')
-    render_options = {'remote_source': session.read_remote_script()} if remote else {}
+    render_options = {'remote_source': session.read_remote_script(script_path)} if remote else {}
     first = render(source, fields, obj=render_objects, **render_options)
     mutable = {'od_price','org_od_price','od_send_cost','od_installation_cost','ct_price[]'}
     if remote:

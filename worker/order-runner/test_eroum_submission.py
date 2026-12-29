@@ -33,6 +33,7 @@ def draft():
     fields += [('it_id[]','MOCK'),('io_id[]','회색'),('ct_qty[]','2'),('stock_status[]','normal'),('prodMemo[]','합성 비고')]
     d = OrderDraft(fields, {'submission_ready':True, 'address_mode':'new', 'amounts':{k:v for k,v in AMOUNT.items() if k!='paymentMethod'}})
     d.eroum_source = SOURCE
+    d.eroum_product_name = '합성 상품'
     mark_verified('eroum', d)
     return d
 
@@ -41,13 +42,19 @@ def session():
     return SimpleNamespace(vendor='eroum', authenticated=True, origin='https://eroumcare.com')
 
 
-def history(*numbers):
-    return '로그아웃'+''.join(f'<a href="/shop/orderinquiryview.php?od_id={n}">상세</a>' for n in numbers)
+def history(*numbers, uid='X'*32):
+    return '로그아웃'+''.join(f'<a href="/shop/orderinquiryview.php?od_id={n}&uid={uid}">상세</a>' for n in numbers)
 
 
 def detail(number=NUMBER, product='MOCK', option='회색', qty='2', payment='월 마감 정산'):
-    return f'''로그아웃<table><tr><th>주문번호</th><td>{number}</td></tr><tr><th>결제방법</th><td>{payment}</td></tr></table>
-    <table><tr><th>상품명</th><th>옵션</th><th>수량</th></tr><tr><td><a href="/shop/item.php?it_id={product}">합성 상품</a></td><td>{option}</td><td>{qty}</td></tr></table>'''
+    option_html = '<span>'+option+'</span>' if option is not None else ''
+    return f'''로그아웃<div class="all-info all-info2"><ul><li><div><b>주문번호</b><span>{number}</span></div></li>
+    <li><div><b>결제방식</b><span>{payment}</span></div></li></ul></div>
+    <div class="table-list2"><ul class="head"><li class="pro">상품(옵션)</li><li class="num">수량</li></ul>
+    <div class="list"><ul class="cb"><li class="pro"><div class="img"><a href="/shop/item.php?it_id={product}&ca_id=10"><img></a></div>
+    <div class="pro-info"><div class="name"><a href="/shop/item.php?it_id={product}&ca_id=10">합성 상품</a>{option_html}</div>
+    <div class="info_pc_none"><div>주문상태: 상품준비</div></div></div></li><li class="num m_none"><p>{qty}개</p></li></ul>
+    <div class="list-btm"></div></div></div>'''
 
 
 def final(code=302, target=None):
@@ -59,8 +66,8 @@ def final(code=302, target=None):
 
 def transport(pre=None, end=None, view=None, after=None):
     return Mock(side_effect=[response(history(OLD)), pre if pre is not None else response('{}'),
-        end if end is not None else final(), response(view if view is not None else detail()),
-        response(after if after is not None else history(NUMBER, OLD))])
+        end if end is not None else final(), response(after if after is not None else history(NUMBER, OLD)),
+        response(view if view is not None else detail())])
 
 
 class EroumSubmissionTests(unittest.TestCase):
@@ -73,6 +80,8 @@ class EroumSubmissionTests(unittest.TestCase):
                 self.assertEqual([r.get_method() for r in req],['GET','POST','POST','GET','GET'])
                 self.assertTrue(req[1].full_url.endswith('/shop/ajax.simple_order.php'))
                 self.assertTrue(req[2].full_url.endswith('/shop/orderformupdate.php'))
+                self.assertTrue(req[3].full_url.endswith('/shop/orderinquiry.php'))
+                self.assertTrue(req[4].full_url.endswith('&uid='+'X'*32))
                 a,b=[urllib.parse.parse_qsl(r.data.decode(),keep_blank_values=True) for r in req[1:3]]
                 self.assertEqual(replace(a,'checkUnload','1'), b)
                 self.assertNotIn('clean',dict(a)); self.assertEqual(dict(a)['checkUnload'],'0')
@@ -128,7 +137,7 @@ class EroumSubmissionTests(unittest.TestCase):
         for after in (history(OLD),history(NUMBER,OLD)):
             send=transport(after=after)
             if NUMBER in after:
-                send.side_effect=[response(history(NUMBER,OLD)),response('{}'),final(),response(detail()),response(after)]
+                send.side_effect=[response(history(NUMBER,OLD)),response('{}'),final(),response(after),response(detail())]
             self.assertEqual(submit_prepared(session(),draft(),authorized=True,environ=ENV,transport=send)['state'],'UNKNOWN')
         send=transport(after=history(NUMBER,OLD,'2026122900000002'))
         self.assertEqual(submit_prepared(session(),draft(),authorized=True,environ=ENV,transport=send)['state'],'SUBMITTED')

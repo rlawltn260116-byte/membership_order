@@ -239,7 +239,8 @@ def submit_prepared(session, draft, *, authorized=False, environ=None, transport
 
 
 def read_eroum_result(session, path, transport=None):
-    if path != '/shop/orderinquiry.php' and not re.fullmatch(r'/shop/orderinquiryview\.php\?od_id=\d{16}', path):
+    from eroum_order_detail import detail_path_allowed
+    if path != '/shop/orderinquiry.php' and not detail_path_allowed(path):
         raise LoginError('이로움 결과 조회 경로 불일치')
     request = urllib.request.Request(session.origin + path, headers={'Referer': session.origin + '/shop/orderinquiry.php'})
     with (transport or session.opener.open)(request, timeout=30) as response:
@@ -264,7 +265,8 @@ def eroum_candidate(target):
     query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
     if (url.scheme != 'https' or url.netloc != 'eroumcare.com' or url.path != '/shop/orderinquiryview.php' or
             url.fragment or set(query) != {'result', 'od_id', 'uid'} or
-            any(len(v) != 1 for v in query.values()) or query['result'] != ['Y'] or query['uid'] != [''] or
+            any(len(v) != 1 for v in query.values()) or query['result'] != ['Y'] or
+            not re.fullmatch(r'(?:[0-9A-Za-z]{32})?', query['uid'][0]) or
             not re.fullmatch(r'\d{16}', query['od_id'][0])):
         return None
     return query['od_id'][0]
@@ -272,7 +274,7 @@ def eroum_candidate(target):
 
 def submit_eroum(session, draft, before, transport=None):
     """선행 AJAX도 제출 시도다. 이후 모든 실패는 UNKNOWN이며 정리·재전송하지 않는다."""
-    from eroum_order_detail import matches_detail
+    from eroum_order_detail import confirm_detail, history_detail_path
     from http_cart import replace
     send = transport or session.opener.open
     headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -308,13 +310,18 @@ def submit_eroum(session, draft, before, transport=None):
                 number = None
         if not number:
             return {'state': 'UNKNOWN', 'diag': 'FINAL_RESPONSE'}
-        detail = read_eroum_result(session, '/shop/orderinquiryview.php?od_id=' + number, transport)
-        if not matches_detail(detail, number, draft.fields):
-            return {'state': 'UNKNOWN', 'diag': 'CONFIRM_DETAIL'}
-        after = parse_order_numbers('eroum', read_eroum_result(session, '/shop/orderinquiry.php', transport))
+        history = read_eroum_result(session, '/shop/orderinquiry.php', transport)
+        after = parse_order_numbers('eroum', history)
         if number in before or number not in after:
             return {'state': 'UNKNOWN', 'diag': 'CONFIRM_LIST'}
-        return {'state': 'SUBMITTED', 'orderNumber': number}
+        path = history_detail_path(history, number)
+        if not path:
+            return {'state': 'UNKNOWN', 'diag': 'CONFIRM_LINK'}
+        detail = read_eroum_result(session, path, transport)
+        confirmation = confirm_detail(detail, number, draft.fields, draft.eroum_product_name)
+        if confirmation is None:
+            return {'state': 'UNKNOWN', 'diag': 'CONFIRM_DETAIL'}
+        return {'state': 'SUBMITTED', 'orderNumber': number, **confirmation}
     except Exception as error:
         return {'state': 'UNKNOWN', 'diag': 'EXC_' + type(error).__name__[:30]}
 

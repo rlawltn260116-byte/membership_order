@@ -9,6 +9,7 @@ import { workbookProblem } from "./workbook-policy.mjs";
 import { resolveBofeelPostcode, withoutRepeatedExtra } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
+export const EROUM_OPTION_UNVERIFIED_REASON = '옵션은 상세 화면에 표시되지 않아 확인하지 못함';
 const norm = (v) => String(v ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
 const tierPattern = /^(\d+)개\s*(?:[~-]\s*(\d+)개|이상)$/;
 // 수량 구간은 사이트 옵션 순서에 따라 맨 뒤(색상 → 수량) 또는 맨 앞(수량 → 색상, KH-101)에 온다.
@@ -374,6 +375,9 @@ export async function submitOnePrepared({ job, prepared, groupIndex = 0, env = p
     if (typeof result?.diag === "string" && /^[^\d@]{1,80}$/.test(result.diag)) diag = result.diag;
     if (result?.state !== "SUBMITTED" || !/^[A-Za-z0-9-]{8,40}$/.test(result.orderNumber ?? "")) throw new Error("UNKNOWN");
     const value = { state: "SUBMITTED", orderNumber: result.orderNumber, submittedAt: new Date().toISOString() };
+    if (plan.groups[groupIndex].vendor === 'eroum' && result.optionUnverified === true) {
+      Object.assign(value, { optionUnverified: true, reason: EROUM_OPTION_UNVERIFIED_REASON });
+    }
     for (const row of rows) await record(row.lineNo, value);
     return value;
   } catch {

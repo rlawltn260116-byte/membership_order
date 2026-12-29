@@ -1,7 +1,7 @@
 """학습한 제출 함수와 실제 주문서 입력 제약을 검사한다. 원문은 저장하지 않는다."""
 import hashlib
 import re
-from http_cart import Document, controls, values
+from http_cart import Document, controls, serialize, values
 from http_login_draft import LoginError
 
 # 12-28 저장본의 함수별 정규화 해시. 사이트 코드가 바뀌면 자동 수용하지 않는다.
@@ -30,7 +30,9 @@ def validate_source(source):
 
 
 def validate_controls(source, fields):
-    for node in controls(Document(source).form('simple_order')):
+    form = Document(source).form('simple_order')
+    defaults = serialize(form)
+    for node in controls(form):
         attrs = node.attrs
         if 'disabled' in attrs or attrs.get('type') in ('submit', 'button'):
             continue
@@ -39,7 +41,8 @@ def validate_controls(source, fields):
             raise LoginError('주문서 필수 입력 누락')
         if 'maxlength' in attrs:
             maximum = attrs['maxlength']
-            if not maximum.isdigit() or any(len(v.encode('utf-16-le')) // 2 > int(maximum) for v in current):
+            if not maximum.isdigit() or (current != values(defaults, attrs['name']) and
+                    any(len(v.encode('utf-16-le')) // 2 > int(maximum) for v in current)):
                 raise LoginError('주문서 입력 길이 초과')
 
 
@@ -64,6 +67,8 @@ def validate_draft(draft):
     validate_controls(source, draft.fields)
     if draft.report.get('address_mode') != 'new':
         raise LoginError('신규 배송지 검증 없음')
+    if not isinstance(getattr(draft, 'eroum_product_name', None), str) or not draft.eroum_product_name.strip():
+        raise LoginError('상세 대조용 상품명 미확인')
     # 줄바꿈 직렬화 차이는 지원 전까지 보류한다.
     if any('\r' in v or '\n' in v for k, v in draft.fields if k in ('od_memo', 'prodMemo[]')):
         raise LoginError('비고 줄바꿈 직렬화 확인 필요')

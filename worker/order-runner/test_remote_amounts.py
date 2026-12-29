@@ -200,7 +200,7 @@ class RemoteAmountTests(unittest.TestCase):
             s,d,g,source,objects,renders=remote_case()
             tag='https://eroumcare.com/js/remote_area_quote.js?v=261218-shared-help'
             if mode=='missing':source=source.replace('<script src="'+tag+'"></script>','')
-            if mode=='other':source=source.replace(tag,'/js/remote_area_quote.js?v=270101')
+            if mode=='other':source=source.replace(tag,'/js/remote_area_quote.js?v=270101&extra=x')
             if mode=='foreign':source=source.replace('https://eroumcare.com','https://example.invalid')
             if mode=='extra':source+='<script src="/js/remote_area_quote_v2.js"></script>'
             if mode=='legacy_fee':d.fields=replace(d.fields,'od_send_cost2','3000')

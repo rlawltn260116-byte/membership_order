@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { httpSubmitAllowed, usesHttp, planOrders, submissionProblem, submitOnePrepared, runnableHttpJob } from './b2b-orders.mjs';
+import { httpSubmitAllowed, usesHttp, planOrders, submissionProblem, submitOnePrepared, runnableHttpJob, EROUM_OPTION_UNVERIFIED_REASON } from './b2b-orders.mjs';
 import { submissionContent, approvedAmount, approvalAmountProblem } from './order-approval.mjs';
 import { eligible } from './local-daemon.mjs';
 import { runQueueVendor, prepareHttpJob } from './b2b-queue.mjs';
@@ -93,14 +93,28 @@ test('PREPARE는 제출 명령 없이 한 행 승인 정보를 유지하고 SUBM
     const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();const commands=[];let childEnv;
     child.stdin=new Writable({write(chunk,_,done){const command=JSON.parse(chunk);commands.push(command);queueMicrotask(()=>{
       child.stdout.write(JSON.stringify(command.groups?{event:'prepared',cartVerified:true,preparationReady:true,submissionReady:true,sourceKeys:['source'],
-        details:[{lineNo:1,status:'READY',reason:'결제: 월 마감 정산, 설치비 0원',...amount}]}:{event:'submitted',state:'SUBMITTED',orderNumber:'2026122900000001'})+'\n');});done();}});
+        details:[{lineNo:1,status:'READY',reason:'결제: 월 마감 정산, 설치비 0원',...amount}]}:{event:'submitted',state:'SUBMITTED',orderNumber:'2026122900000001',optionUnverified:true})+'\n');});done();}});
     child.stdin.on('finish',()=>queueMicrotask(()=>child.emit('close',0)));
     const result=await runQueueVendor('eroum',[{rows:[{lineNo:1}]}],{env,submitMode,spawn:(_,__,opts)=>{childEnv=opts.env;return child;},
       onPrepared:async(ready,send)=>{assert(submitMode);assert(ready.submissionReady);return send();}});
     assert.equal(result.submissionReady,true);assert.equal(result.details[0].paymentMethod,'월 마감 정산');assert.equal(commands.length,submitMode?2:1);
     assert.equal(childEnv.EROUM_REFERENCE_PAYMENT_CONFIRMED,submitMode?'true':undefined);
     assert.equal(childEnv.FINAL_SUBMISSION_APPROVAL_KEY,undefined);
+    if (submitMode) assert.equal(result.submission.optionUnverified,true);
   }
+});
+
+test('상세 옵션 미표시 사유는 저장·최종 보고·재실행 결과에 유지하고 uid나 원문 사유를 받지 않는다',async()=>{
+  const value=job(),saved={};
+  const result=await prepareHttpJob(value,{env,readSubmissions:async()=>null,reserveLedger:async()=>true,lockRow:async()=>true,
+    record:async(lineNo,result)=>{saved[lineNo]=result;},
+    runVendor:async(_,__,options)=>({submissionReady:true,details:prepared(value).details.map(d=>({...d,status:'READY',reason:'합성 준비'})),
+      submission:await options.onPrepared(prepared(value),async()=>({state:'SUBMITTED',orderNumber:'2026122900000001',optionUnverified:true,reason:'받으면 안 되는 원문'}))})});
+  assert.equal(saved[1].reason,EROUM_OPTION_UNVERIFIED_REASON);assert.equal(saved[1].optionUnverified,true);
+  assert.match(result.details[0].reason,/옵션은 상세 화면에 표시되지 않아 확인하지 못함/);
+  assert(!JSON.stringify(result).includes('받으면 안 되는 원문'));
+  const repeated=await prepareHttpJob(value,{env,readSubmissions:async()=>saved,runVendor:()=>assert.fail('이미 접수한 주문 재전송 금지')});
+  assert.match(repeated.details[0].reason,/옵션은 상세 화면에 표시되지 않아 확인하지 못함/);
 });
 
 test('이로움 한 행 준비가 운영 확정 가능 결과로 이어진다',async()=>{

@@ -3,7 +3,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, CREDENTIAL_SECRETS } from "./b2b-http-cart.mjs";
-import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch } from "./b2b-orders.mjs";
+import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch, EROUM_OPTION_UNVERIFIED_REASON } from "./b2b-orders.mjs";
 import { loadDiscovered, discoveredCatalogPath, searchEnabled, lookupBofeelProducts, applySearchResults } from "./b2b-catalog-search.mjs";
 import { eroumSearchEnabled, lookupEroumProducts, withEroumDiscoveredCatalog } from "./eroum-catalog-search.mjs";
 import { bofeelPostcodeKeyword } from "./bofeel-postcode.mjs";
@@ -91,6 +91,7 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
         }
         if (event.event === "submitted") {
           submitted?.({ state: event.state, orderNumber: event.orderNumber,
+            ...(vendor === 'eroum' && event.optionUnverified === true ? { optionUnverified: true } : {}),
             ...(typeof event.diag === "string" && /^[^\d@]{1,80}$/.test(event.diag) ? { diag: event.diag } : {}) });
           submitted = null;
         } else if (event.event === "prepared" && !prepared) {
@@ -184,7 +185,8 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
         return { lineNo: row.lineNo, status: submitted ? "READY" : "HOLD",
           submissionState: submitted ? "SUBMITTED" : saved?.state === "UNKNOWN" || saved?.state === "SUBMITTING" ? "UNKNOWN" : "HOLD",
           ...(submitted ? { orderNumber: saved.orderNumber, submittedAt: saved.submittedAt } : {}),
-          reason: submitted ? "기존 HTTP 주문 접수 결과를 보존했습니다." : "기존 제출 이력·잠금 또는 조회 실패로 중단했습니다. 사람이 결과를 확인해야 합니다." };
+          reason: submitted ? "기존 HTTP 주문 접수 결과를 보존했습니다." +
+            (row.vendor === 'eroum' && saved.optionUnverified === true ? ' ' + EROUM_OPTION_UNVERIFIED_REASON : '') : "기존 제출 이력·잠금 또는 조회 실패로 중단했습니다. 사람이 결과를 확인해야 합니다." };
       }) };
     }
     const problem = submissionProblem(job, env);
@@ -234,7 +236,8 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
       if (job.executionMode === "SUBMIT") {
         detail.orderGroup = groupIndex + 1;
         const submission = result.submission;
-        if (submission?.state === "SUBMITTED") Object.assign(detail, { status: "READY", submissionState: "SUBMITTED", orderNumber: submission.orderNumber, submittedAt: submission.submittedAt, reason: "HTTP 주문 접수 번호를 확인했습니다." });
+        if (submission?.state === "SUBMITTED") Object.assign(detail, { status: "READY", submissionState: "SUBMITTED", orderNumber: submission.orderNumber, submittedAt: submission.submittedAt,
+          reason: "HTTP 주문 접수 번호를 확인했습니다." + (vendor === 'eroum' && submission.optionUnverified === true ? ' ' + EROUM_OPTION_UNVERIFIED_REASON : '') });
         else Object.assign(detail, { status: "HOLD", submissionState: submission?.state || "HOLD", reason: submission?.reason || result.reason || "제출 필드 검증 미완료로 HTTP 제출을 잠갔습니다." });
       }
       details.push(detail);

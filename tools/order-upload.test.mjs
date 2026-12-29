@@ -452,6 +452,15 @@ test('이로움 한 행도 월 마감 정산·설치비·도서산간비가 확�
   assert.equal(app.saved[0].dashboardReview.finalSubmissionApproved,true);
 });
 
+test('이로움 접수 결과의 상세 옵션 미확인 사유를 운영 화면에 표시한다', async () => {
+  const app=await screen();
+  const reason='HTTP 주문 접수 번호를 확인했습니다. 옵션은 상세 화면에 표시되지 않아 확인하지 못함';
+  const value={id:'mock-notice',sourceSystem:'이로움',status:'COMPLETED',rows:[{lineNo:1,productName:'합성 상품',quantity:1}],
+    report:{totalRows:1,successRows:1,holdRows:0,failedRows:0,submittedRows:1,details:[{lineNo:1,status:'READY',submissionState:'SUBMITTED',reason}]}};
+  const html=renderToStaticMarkup(React.createElement(app.context.WorkerReviewPanel,{job:value,loading:false,onDecision:()=>{},onFinalSubmit:()=>{}}));
+  assert.match(html,/옵션은 상세 화면에 표시되지 않아 확인하지 못함/);
+});
+
 test('보필 1주문은 금액 확인→주문하기 한 번으로 검토·내용 승인→모의 HTTP 제출→원장·주문번호 기록을 끝까지 거친다', async () => {
   const app = await screen(); app.render();
   const filename = '20261113_보필_모의.xlsx';
