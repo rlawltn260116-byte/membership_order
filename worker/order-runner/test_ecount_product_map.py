@@ -75,7 +75,7 @@ class RepositoryMapTest(unittest.TestCase):
         status = {e['model']: e['status'] for e in data['vendors'][P.MYEONGSEONG]}
         self.assertEqual(status['MSP-0002'], 'LINKED')
         for n in range(2, 8):
-            self.assertEqual(status[f'DGP-000{n}'], 'CANDIDATE')  # 표기 차이: 사용자 확인 전 연결하지 않는다.
+            self.assertEqual(status[f'DGP-000{n}'], 'LINKED')  # 표기 차이: 2026-12-29 사용자가 같은 상품으로 확인.
         self.assertEqual(status['MSH-505'], 'NOT_FOUND')
 
 
