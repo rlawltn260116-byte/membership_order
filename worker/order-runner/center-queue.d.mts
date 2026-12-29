@@ -8,7 +8,8 @@ export function centerDeadline(supplier: string, now?: Date, scheduleKey?: strin
 export function parseCenterSheet(sheet: unknown, source: { filename: string; sourceDate: string; sourceWorkbook: SourceWorkbook }): CenterRow[];
 export function prepareCenterEntries(rows: CenterRow[], now?: Date): Promise<CenterEntry[]>;
 export function uploadCenterEntries(root: CenterRoot, prepared: CenterEntry[], partsJobId: string, now: string): CenterRoot;
-export function createJobWithCenters(root: CenterRoot, id: string, input: Record<string, unknown>, now: string): CenterRoot;
+export const CENTER_AUTO_MERGE: Readonly<{ enabled: boolean; reason: string; decidedAt: string }>;
+export function createJobWithCenters(root: CenterRoot, id: string, input: Record<string, unknown>, now: string, options?: { autoMerge?: boolean }): CenterRoot;
 export function createCenterOnlyJob(root: CenterRoot, id: string, supplier: string, now: string, scheduleKey?: string): CenterRoot;
 export function centerReservationProblem(root: CenterRoot, job: unknown, expectedState?: 'RESERVED' | 'COMPLETED'): string | null;
 export function updateJobWithCenters(root: CenterRoot, id: string, patch: Record<string, unknown>, now: string, worker?: boolean): CenterRoot;

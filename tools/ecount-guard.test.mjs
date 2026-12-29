@@ -126,7 +126,7 @@ test('90일 보관 삭제: 완료 표시된 명성 작업의 수취인 정보가
   assert.ok(JSON.stringify(root.jobs.ec2).includes('모의수취인A'), '완료 전 작업은 보관');
 });
 
-test('센터 발주 자동 합치기: 현재 동작 확인(명성용 합치기 규칙은 아직 정해지지 않았고 새로 만들지 않았다)', async () => {
+test('센터 발주 자동 합치기: 꺼짐 기본값과 켠 상태의 동작 확인(명성용 합치기 규칙은 아직 정해지지 않았고 새로 만들지 않았다)', async () => {
   const filename = '20261116_가상센터.xlsx';
   const sourceWorkbook = { filename, sheets: [{ name: '발주', state: 'visible', rowCount: 2, headers: [] }] };
   const centerRow = { lineNo: 2, sourceLineNo: 2, sourceFile: filename, sourceDate: '20261116', sourceSheet: '발주', selectedSheet: '발주', sourceWorkbook, supplier: '명성실버케어',
@@ -134,7 +134,13 @@ test('센터 발주 자동 합치기: 현재 동작 확인(명성용 합치기 �
   const prepared = await prepareCenterEntries([centerRow], new Date(NOW));
   assert.equal(prepared[0].channel, '명성실버케어');
   const root = uploadCenterEntries({}, prepared, 'parts', NOW);
-  createJobWithCenters(root, 'ec1', job({ createdAt: NOW, scheduleKey: '명성실버케어|14:00' }), NOW);
+  // 기본값(꺼짐)에서는 대기 센터 행을 가져오지 않고 대기열도 바뀌지 않는다.
+  const off = structuredClone(root);
+  createJobWithCenters(off, 'ec0', job({ createdAt: NOW, scheduleKey: '명성실버케어|14:00' }), NOW);
+  assert.equal(off.jobs.ec0.rows.filter(item => item.centerQueueId).length, 0);
+  assert.deepEqual(off['center-queue'], root['center-queue']);
+  // 설정을 켠 상태의 기존 동작.
+  createJobWithCenters(root, 'ec1', job({ createdAt: NOW, scheduleKey: '명성실버케어|14:00' }), NOW, { autoMerge: true });
   const merged = root.jobs.ec1.rows.filter(item => item.centerQueueId);
   // 현재 동작(질문으로 보고): 같은 날 첫 명성 작업이 명성 채널의 센터 대기 행을 자동으로 가져온다.
   assert.equal(merged.length, 1);

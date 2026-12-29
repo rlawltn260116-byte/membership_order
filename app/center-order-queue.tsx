@@ -5,11 +5,13 @@ import type { Workbook } from 'exceljs';
 import { Button } from '@/components/ui/button';
 import WorkbookSheetPicker from './workbook-sheet-picker';
 import { inspectWorkbook, selectWorksheet, orderFileDate, type SourceWorkbook } from '../worker/order-runner/workbook-policy.mjs';
-import { parseCenterSheet, prepareCenterEntries, centerQueueGroups, koreaDay, type CenterRow, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
+import { parseCenterSheet, prepareCenterEntries, centerQueueGroups, koreaDay, CENTER_AUTO_MERGE, type CenterRow, type CenterRoot } from '../worker/order-runner/center-queue.mjs';
 import { listCenterQueue, saveCenterUpload, makeCenterOnlyJob, excludeHeldCenter } from '@/lib/firebase-order-ops';
 import { RECIPIENT_PURGED_LABEL } from '../worker/order-runner/recipient-retention.mjs';
 
 type UploadFile = { id: string; filename: string; workbook: Workbook; source: SourceWorkbook; selectedSheet: string; sourceDate: string; rows: CenterRow[]; error: string };
+// 자동 합치기가 꺼진 동안 센터 건은 업체 발주서에 이미 들어 있으므로, 센터 파일을 따로 주문하면 같은 상품이 두 번 주문될 수 있다.
+const DUPLICATE_NOTICE = '센터 건은 업체 발주서에 이미 들어 있어 자동으로 합치지 않습니다. 센터 파일을 따로 주문하면 같은 상품이 두 번 주문될 수 있으니, 업체 발주서에 없는 상품만 따로 주문해 주세요.';
 const stateLabel: Record<string, string> = { WAITING: '대기', RESERVED: '예약됨', COMPLETED: '발주 완료', UNASSIGNED: '보류 · 발주처 미정', EXCLUDED: '제외됨' };
 
 export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact = false, onOpenQueue }: { jobs: Array<{ id: string; createdAt: string; sourceSystem: string }>; onOpenJob: (id: string) => void; onChanged: () => Promise<void>; compact?: boolean; onOpenQueue?: () => void }) {
@@ -94,7 +96,7 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
     return <section aria-label="센터 발주 대기열" className="space-y-3">
       {groups.filter(group => group.alert).map(group => <div key={group.key} role="alert" className="rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-300">
         <strong className="text-sm text-amber-900">센터 상품 미발주</strong>
-        <p className="my-1 text-sm text-amber-900">{group.supplier} · 오늘 <span className="text-[15px] font-bold tabular-nums">{group.deadline.label}</span> (한국시간). 해당 회차의 제조사 발주서가 없고 대기 중인 센터 상품이 있습니다.</p>
+        <p className="my-1 text-sm text-amber-900">{group.supplier} · 오늘 <span className="text-[15px] font-bold tabular-nums">{group.deadline.label}</span> (한국시간). 해당 회차의 제조사 발주서가 없고 대기 중인 센터 상품이 있습니다.{CENTER_AUTO_MERGE.enabled ? '' : ` ${DUPLICATE_NOTICE}`}</p>
         <Button size="sm" disabled={busy || !group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY')} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button>
       </div>)}
       {message ? <p role="status" className="text-xs text-slate-700">{message}</p> : null}
@@ -104,7 +106,7 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
   return <section aria-label="센터 발주 대기열" className="space-y-4">
     <div className="rounded-2xl border bg-white p-4">
       <h2 className="text-lg font-semibold">센터 발주 대기열</h2>
-      <p className="my-3 text-sm text-slate-600">전날 센터 발주서를 다음 날 아침 한 번 올립니다. 발주처별 오늘 첫 제조사 작업에 자동으로 합칩니다. 이로움·안앤락은 품목이 속한 회차의 첫 작업에 합치며 회차 확인 필요 상품은 자동 포함하지 않습니다. 기준일: {koreaDay(now)} (한국시간)</p>
+      <p className="my-3 text-sm text-slate-600">{CENTER_AUTO_MERGE.enabled ? <>전날 센터 발주서를 다음 날 아침 한 번 올립니다. 발주처별 오늘 첫 제조사 작업에 자동으로 합칩니다. 이로움·안앤락은 품목이 속한 회차의 첫 작업에 합치며 회차 확인 필요 상품은 자동 포함하지 않습니다.</> : <>{DUPLICATE_NOTICE} 이미 대기열에 있는 상품과 이미 합쳐진 작업은 그대로 둡니다.</>} 기준일: {koreaDay(now)} (한국시간)</p>
       <p className="my-3 text-sm text-slate-600">검증 완료된 상품만 작업에 포함합니다. 검증 보류 상품은 사유를 확인하고 같은 파일명·날짜·시트·행의 수정본을 다시 올리거나 아래에서 제외해 주세요.</p>
       <Button disabled={busy} onClick={() => input.current?.click()}>센터 발주 올리기</Button>
       <Button className="ml-2" disabled={busy} variant="outline" onClick={() => void refresh().catch(() => setMessage('센터 대기열 조회 실패'))}>대기열 새로고침</Button>
@@ -124,7 +126,7 @@ export default function CenterOrderQueue({ jobs, onOpenJob, onChanged, compact =
     {!groups.length ? <p className="rounded-2xl border bg-white p-4 text-sm">센터 발주 대기열이 비어 있습니다.</p> : null}
     {groups.map(group => <article key={group.key} className="overflow-hidden rounded-2xl border bg-white">
       <div className="p-4"><h3 className="font-semibold">{group.supplier}</h3><p className="mt-2 text-sm">오늘 <span className="text-[15px] font-bold tabular-nums">{group.deadline.label}</span> (한국시간)</p>
-        {group.alert ? <div role="alert" className="mt-3 rounded-lg bg-amber-50 p-3"><strong>센터 상품 미발주</strong><p className="my-2 text-sm">해당 회차의 업체 발주마감 30분 전입니다. 오늘 해당 회차의 제조사 발주서가 없고 대기 중인 센터 상품이 있습니다. 검증 보류 행은 수정본을 올려 주세요.</p><Button disabled={busy || !group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY')} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button></div> : null}
+        {group.alert ? <div role="alert" className="mt-3 rounded-lg bg-amber-50 p-3"><strong>센터 상품 미발주</strong><p className="my-2 text-sm">해당 회차의 업체 발주마감 30분 전입니다. 오늘 해당 회차의 제조사 발주서가 없고 대기 중인 센터 상품이 있습니다. 검증 보류 행은 수정본을 올려 주세요.{CENTER_AUTO_MERGE.enabled ? '' : ` ${DUPLICATE_NOTICE}`}</p><Button disabled={busy || !group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY')} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button></div> : null}
         {!group.alert && group.deadline.channel && group.entries.some(entry => entry.state === 'WAITING' && entry.row.status === 'READY') ? <Button className="mt-3" variant="outline" disabled={busy} onClick={() => void makeJob(group.supplier, group.scheduleKey)}>센터 상품만 따로 주문 만들기</Button> : null}
       </div>
       <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm">

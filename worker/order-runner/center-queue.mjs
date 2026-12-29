@@ -10,6 +10,10 @@ import { deleteTargets, jobDeleteBlock } from './job-selection.mjs';
 import { isRecipientPurged, RECIPIENT_PURGED_BLOCK } from './recipient-retention.mjs';
 import { ecountTransitionProblem } from './ecount-guard.mjs';
 
+// 센터 대기열 행을 제조사 작업에 자동으로 합치는 동작의 스위치. 기본은 꺼짐이다.
+// 센터 건은 업체 발주서에 이미 합쳐져 들어오므로 자동으로 합치면 같은 상품이 두 번 주문될 수 있다.
+// 다시 켜려면 enabled를 true로 바꾸고 사유·날짜를 갱신한다. 대기열 업로드와 사람이 누르는 '센터 상품만 따로 주문 만들기'는 이 값과 무관하다.
+export const CENTER_AUTO_MERGE = Object.freeze({ enabled: false, reason: '센터 건은 업체 발주서에 이미 합쳐져 들어오므로 대기열 행을 자동으로 넣으면 중복 주문될 수 있다(사용자 답변).', decidedAt: '2026-12-29' });
 const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 export const koreaDay = (now = new Date()) => new Date(new Date(now).getTime() + 9 * 3600000).toISOString().slice(0, 10);
 export function supplierChannel(supplier) {
@@ -163,7 +167,7 @@ export function uploadCenterEntries(root, prepared, partsJobId, now) {
   }
   return root;
 }
-export function createJobWithCenters(root, id, input, now) {
+export function createJobWithCenters(root, id, input, now, { autoMerge = CENTER_AUTO_MERGE.enabled } = {}) {
   if (jobs(root)[id]) throw new Error('이미 저장한 작업입니다. 목록을 새로 불러오세요.');
   const job = { ...input, id, rows: [...(input.rows || [])], createdAt: now, updatedAt: now };
   // 이카운트 업체 작업은 실행 대기·승인 상태로 만들 수 없다(저장 기능 준비 중).
@@ -172,7 +176,7 @@ export function createJobWithCenters(root, id, input, now) {
   const channel = supplierChannel(job.sourceSystem);
   const round = jobRound(job, channel);
   if (round) job.scheduleKey = round;
-  if (channel && isManufacturer(job) && (!hasItemRounds(channel) || round)) {
+  if (autoMerge && channel && isManufacturer(job) && (!hasItemRounds(channel) || round)) {
     const day = koreaDay(now);
     const first = firstManufacturer(root, channel, day, round);
     if (!first) {

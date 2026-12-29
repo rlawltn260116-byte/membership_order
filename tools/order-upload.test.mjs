@@ -180,7 +180,7 @@ test('통합 화면은 업체별 현황판을 보이고 센터 메뉴는 숨기�
   const manufacturerFile = '20261117_직배(안앤락) 모의.xlsx';
   centerQueueModule.createJobWithCenters(root, 'manual-center', { filename: manufacturerFile, sourceSystem: '안앤락', status: 'READY',
     selectedSheet: '발주', sourceWorkbook: { filename: manufacturerFile, sheets: [{ name: '발주', state: 'visible', rowCount: 2, headers: [] }] },
-    rows: [{ lineNo: 2, sourceSheet: '발주', sourceSystem: '안앤락', productName: model, quantity: '1', status: 'READY', recipientName: '모의인', address: '가상시 모의로 1', recipientPhone: '01000000000' }] }, at);
+    rows: [{ lineNo: 2, sourceSheet: '발주', sourceSystem: '안앤락', productName: model, quantity: '1', status: 'READY', recipientName: '모의인', address: '가상시 모의로 1', recipientPhone: '01000000000' }] }, at, { autoMerge: true });
   const app = await screen({ centerQueue: root['center-queue'] });
   app.saved.push(root.jobs['manual-center']); app.render();
   await app.context.screenActions.loadJobs();

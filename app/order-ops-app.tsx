@@ -284,7 +284,7 @@ const appSections: {
   { id: "ims-mail", label: "IMS 메일 발주", description: "업체별 초안 검토와 시험 발송", icon: <Mail className="h-4 w-4" /> },
   { id: "overview", label: "통합 현황", description: "전체 주문 흐름", icon: <BarChart3 className="h-4 w-4" /> },
   { id: "orders", label: "주문 접수", description: "파일 업로드와 검증", icon: <ListChecks className="h-4 w-4" /> },
-  { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 자동 합치기", icon: <Building2 className="h-4 w-4" />, hidden: true },
+  { id: "center-queue", label: "센터 발주 대기열", description: "센터 발주 업로드와 대기열 확인(자동 합치기 꺼짐)", icon: <Building2 className="h-4 w-4" />, hidden: true },
   { id: "inventory", label: "입출고 등록", description: "명세서 검수 후 마지막 단계", icon: <ClipboardList className="h-4 w-4" />, hidden: true },
   { id: "schedule", label: "시간표", description: "직배 발주 시간표 편집", icon: <CalendarDays className="h-4 w-4" /> },
   { id: "calendar", label: "전체 일정", description: "일정과 기록", icon: <CalendarDays className="h-4 w-4" /> },
