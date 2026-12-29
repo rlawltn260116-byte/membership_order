@@ -14,6 +14,7 @@ import * as vendorBoard from '../worker/order-runner/vendor-board.mjs';
 import * as schedule from '../worker/order-runner/schedule.mjs';
 import * as classification from '../worker/order-runner/order-classification.mjs';
 import * as workbook from '../worker/order-runner/workbook-policy.mjs';
+import * as ecountGuard from '../worker/order-runner/ecount-guard.mjs';
 
 const FINISHED = '2026-09-01T00:00:00.000Z';
 const PII = ['가상수령인', '01099998888', '가상시 모의로 77', '문앞 가상메모'];
@@ -29,7 +30,7 @@ function loadFunctions(names) {
   const output = ts.transpileModule(code, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const base = { React, useState: React.useState, useEffect: React.useEffect, useMemo: React.useMemo, Intl, Date, Number, Object, Array, String, JSON, Math, Set, Map,
     window: { setInterval: () => 0, clearInterval() {} },
-    ...retention, ...reviewDisplay, ...approval, ...rowGroups, ...vendorBoard, ...schedule, ...classification, ...workbook };
+    ...retention, ...reviewDisplay, ...approval, ...rowGroups, ...vendorBoard, ...schedule, ...classification, ...workbook, ...ecountGuard };
   const stub = name => {
     const Stub = ({ children, ...props }) => React.createElement('div', { 'data-ui': name, ...(props.disabled ? { 'data-disabled': 'true' } : {}) }, children);
     Stub.displayName = name;

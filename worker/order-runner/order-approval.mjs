@@ -1,4 +1,5 @@
 // 브라우저와 서버가 같은 순서로 승인 대상 행을 직렬화한다. 고객정보를 저장하거나 출력하지 않는다.
+import { ecountSubmissionBlock } from "./ecount-guard.mjs";
 
 // 1단계(금액 확인) 보고서의 행별 결제금액·배송비. 사람이 본 금액을 승인 증명과 2단계 대조에 묶는다.
 export function approvedAmount(detail) {
@@ -39,6 +40,9 @@ export const APPROVED_AMOUNT_TEXT_MISMATCH = "금액 확인 결과 문구의 결
 
 // 운영 페이지의 주문하기 전 검사. 워커의 묶음별 검사와 같은 규칙(행별 금액 존재, 같은 묶음은 같은 금액)이다.
 export function approvalAmountProblem(job) {
+  // 이카운트 업체 작업은 금액 확인·승인 대상이 아니다(저장 기능 준비 중).
+  const ecountBlock = ecountSubmissionBlock(job);
+  if (ecountBlock) return ecountBlock;
   const rows = Array.isArray(job?.rows) ? job.rows : [];
   if (!rows.length) return APPROVED_AMOUNT_MISSING;
   const groups = new Map();

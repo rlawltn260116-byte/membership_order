@@ -8,6 +8,7 @@ import { updateJobWithCenters } from './center-queue.mjs';
 import { defaultEnvFile, loadEnvironmentDetailed, SecretVaultError } from './secret-vault.mjs';
 import { createLoginGuard } from './login-guard.mjs';
 import { eroumPreparationJob, eroumSubmissionJob } from './b2b-orders.mjs';
+import { isEcountJob } from './ecount-guard.mjs';
 import { applyRecipientRetention, isRecipientPurged, retentionSummary, RECIPIENT_RETENTION_LIMIT } from './recipient-retention.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,8 @@ export function loadEnvironment(file = defaultEnvFile, options) {
 export function eligible(id, job, env, now = Date.now()) {
   const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const bofeel = value => ['보필', 'bofeel'].includes(norm(value));
-  if (!/^[-0-9A-Za-z_]{1,64}$/.test(id) || !job || isRecipientPurged(job) || job.orderKind === 'UNASSIGNED_PARTS' || !['QUEUED', 'SUBMIT_QUEUED'].includes(job.status)) return false;
+  // 이카운트 업체 작업은 이번 단계에서 감시기가 집어 들지 않는다(보필·이로움 판별은 그대로).
+  if (!/^[-0-9A-Za-z_]{1,64}$/.test(id) || !job || isEcountJob(job) || isRecipientPurged(job) || job.orderKind === 'UNASSIGNED_PARTS' || !['QUEUED', 'SUBMIT_QUEUED'].includes(job.status)) return false;
   const bofeelJob = (!norm(job.sourceSystem) || bofeel(job.sourceSystem)) && Array.isArray(job.rows) && job.rows.length > 0 &&
     job.rows.every(row => row && row.orderKind !== 'UNASSIGNED_PARTS' && bofeel(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem));
   if (!bofeelJob && !eroumPreparationJob(job, env) && !eroumSubmissionJob(job, env)) return false;

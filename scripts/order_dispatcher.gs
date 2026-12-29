@@ -37,6 +37,8 @@ const RECENT_JOBS = 30;
 // 워크플로 job_id 입력과 워커가 받는 작업 ID 형식 (운영 페이지의 newOrderJobId 문자 집합)
 const JOB_ID_PATTERN = /^[-0-9A-Za-z_]{1,64}$/;
 const BOFEEL_NAMES = ['보필', 'bofeel'];
+// 이카운트 업체 작업은 이번 단계에서 저장·확인용이라 실행을 요청하지 않는다(보필 판별만으로도 걸러지지만 명시한다).
+const ECOUNT_NAMES = ['세비앙', '명성실버케어', '에이엠이'];
 const PARTS_ORDER_KIND = 'UNASSIGNED_PARTS';
 
 function setup() {
@@ -127,6 +129,7 @@ function isBofeelJob_(job) {
   const isBofeel = (value) => BOFEEL_NAMES.indexOf(norm(value)) >= 0;
   if (!job || job.orderKind === PARTS_ORDER_KIND) return false;
   const rows = Array.isArray(job.rows) ? job.rows : [];
+  if (ECOUNT_NAMES.indexOf(norm(job.sourceSystem)) >= 0 || rows.some((row) => row && ECOUNT_NAMES.indexOf(norm(row.sourceSystem)) >= 0)) return false;
   if (norm(job.sourceSystem) && !isBofeel(job.sourceSystem)) return false;
   return rows.length > 0 && rows.every((row) => row && row.orderKind !== PARTS_ORDER_KIND &&
     isBofeel(norm(row.sourceSystem) ? row.sourceSystem : job.sourceSystem));

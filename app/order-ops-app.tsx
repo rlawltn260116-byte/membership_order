@@ -5,6 +5,9 @@ import { autoPreparationChannels } from "../worker/order-runner/auto-preparation
 import { reviewGroups, reviewReason, formatWon, workerHeartbeatView, reviewCardView, shippingFeeLabel, quantityText } from "../worker/order-runner/review-display.mjs";
 import { submissionContent, approvalAmountProblem } from "../worker/order-runner/order-approval.mjs";
 import { analyzeDestination, centerOrderContext, RECIPIENT_MAX_LENGTH } from "../worker/order-runner/b2b-destination.mjs";
+import { analyzeEcountDestination } from "../worker/order-runner/ecount-destination.mjs";
+import { ECOUNT_PENDING_NOTICE, ecountVendorOf, ecountVendorFromFilename, isOpenEcountVendor, isEcountJob, ecountSubmissionBlock, ecountRecipientSource, ecountDestinationReason, buildEcountOrderView, applyEcountRowHolds } from "../worker/order-runner/ecount-orders.mjs";
+import ecountProductMap from "../worker/order-runner/data/ecount-product-map.json";
 import { classifyOrderRow, partitionOrderRows, isPartsOrder, PARTS_ORDER_LABEL, PARTS_ORDER_KIND } from "../worker/order-runner/order-classification.mjs";
 import { inspectWorkbook, selectWorksheet, worksheetMatrix, workbookProblem, duplicateOrderFiles, type SourceWorkbook } from "../worker/order-runner/workbook-policy.mjs";
 import type { Workbook } from "exceljs";
@@ -127,6 +130,8 @@ type Job = {
   vendorOrderDone?: VendorOrderDone | null;
   selectedSheet?: string;
   sourceWorkbook?: SourceWorkbook;
+  // 이카운트 발주서에서 부품 주문 작업으로 따로 저장된 원본 행 번호. 있으면 주문서 전체가 보류다.
+  ecountSplitRows?: number[] | null;
   scheduledPreparation?: { runAt: string; receiptDeadlineAt: string; method: string } | null;
   id: string;
   filename: string;
@@ -350,7 +355,7 @@ function parseGenericWorkbookRows(matrix: unknown[][]) {
     .filter((row) => Object.entries(row).some(([key, value]) => key !== "__line_no" && workbookText(value)));
 }
 
-function parseThkcWorkbookRows(matrix: unknown[][], vendor = "eroum", filename = "") {
+function parseThkcWorkbookRows(matrix: unknown[][], vendor = "eroum", filename = "", ecountVendor: string | null = null) {
   const headerBlocks = new Map<number, Record<string, number>>();
   matrix.slice(0, 25).forEach((row, rowIndex) => {
     const mapping: Record<string, number> = {};
@@ -381,27 +386,30 @@ function parseThkcWorkbookRows(matrix: unknown[][], vendor = "eroum", filename =
     const quantity = value("quantity");
     const memo = value("memo");
     if (![orderId, destination, phone, product, quantity].some(Boolean)) return;
-    const destinationAnalysis = analyzeDestination(destination, vendor, { filename, memo });
+    // 이카운트 업체(명성실버케어)는 전용 수취인 해석을 쓴다. 보필·이로움 경로는 그대로다.
+    const destinationAnalysis = ecountVendor
+      ? analyzeEcountDestination(destination, ecountVendor, { filename, memo })
+      : analyzeDestination(destination, vendor, { filename, memo });
     const parsedDestination = destinationAnalysis.status === "READY" ? destinationAnalysis : null;
     const splitProduct = splitThkcProduct(product);
     parsed.push({
       __line_no: rowIndex + 1,
-      source_system: vendor === "bofeel" ? "보필" : "이로움",
+      source_system: ecountVendor ?? (vendor === "bofeel" ? "보필" : "이로움"),
       order_id: orderId,
       category: "급여판매",
       product_name: splitProduct.productName,
       option: splitProduct.option,
       quantity,
       expected_price: "",
-      customer_name: vendor === "bofeel" ? "보필" : "티에이치케이컴퍼니",
+      customer_name: ecountVendor ?? (vendor === "bofeel" ? "보필" : "티에이치케이컴퍼니"),
       recipient_name: parsedDestination?.name ?? "",
       recipient_phone: phone,
       zipcode: "",
       address: parsedDestination?.address ?? destination,
       __destination_original: destination,
       __destination_normalization_notes: destinationAnalysis.normalizationNotes,
-      __destination_hold_reason: destinationAnalysis.reason,
-      __recipient_source: destinationAnalysis.recipientSource,
+      __destination_hold_reason: ecountVendor ? ecountDestinationReason(destinationAnalysis) : destinationAnalysis.reason,
+      __recipient_source: ecountVendor ? ecountRecipientSource(destinationAnalysis) : destinationAnalysis.recipientSource,
       __center_order: destinationAnalysis.centerOrder,
       __center_order_evidence: destinationAnalysis.centerOrderEvidence,
       address_detail: "",
@@ -425,7 +433,7 @@ const purchaseOrderHeaderAliases: Record<string, string> = {
   메모: "memo",
 };
 
-function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
+function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum", ecountVendor: string | null = null) {
   const requiredKeys = ["order_id", "destination", "recipient_phone", "address", "product_name", "quantity"];
   let headerIndex = -1;
   let mapping: Record<string, number> = {};
@@ -464,7 +472,7 @@ function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
     }
     parsed.push({
       __line_no: headerIndex + index + 2,
-      source_system: vendor === "bofeel" ? "보필" : "이로움",
+      source_system: ecountVendor ?? (vendor === "bofeel" ? "보필" : "이로움"),
       order_id: value("order_id"),
       order_date: value("order_date"),
       category: "급여판매",
@@ -472,7 +480,7 @@ function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
       option: optionCell || splitProduct.option,
       quantity: value("quantity"),
       expected_price: "",
-      customer_name: vendor === "bofeel" ? "보필" : "티에이치케이컴퍼니",
+      customer_name: ecountVendor ?? (vendor === "bofeel" ? "보필" : "티에이치케이컴퍼니"),
       recipient_name: destination,
       recipient_phone: value("recipient_phone"),
       zipcode: addressMatch ? addressMatch[1] : "",
@@ -480,7 +488,7 @@ function parseOrderPurchaseWorkbookRows(matrix: unknown[][], vendor = "eroum") {
       __destination_original: destination,
       __destination_normalization_notes: [],
       __destination_hold_reason: holdReason,
-      __recipient_source: "납품처 수취인",
+      __recipient_source: ecountVendor ? ecountRecipientSource({}, { structured: true }) : "납품처 수취인",
       __center_order: false,
       __center_order_evidence: [],
       address_detail: "",
@@ -503,8 +511,10 @@ function parseXlsx(workbook: Workbook, filename: string, selectedSheet: string, 
   const matrix = worksheetMatrix(sheet);
   // 업체 카드에서 올린 파일은 그 업체로 확정한다. 파일명 추정보다 사람이 고른 업체가 우선이다.
   const destinationVendor = target ? (target.channel === "보필" ? "bofeel" : "eroum") : /보필/.test(filename) ? "bofeel" : "eroum";
-  const thkcRows = parseThkcWorkbookRows(matrix, destinationVendor, filename);
-  const structured = thkcRows.length ? thkcRows : parseOrderPurchaseWorkbookRows(matrix, destinationVendor);
+  // 이카운트 업체는 업체 카드로 올린 파일은 카드가 정한 업체, 그 밖에는 파일명으로 판별한다(화면에 열린 업체만).
+  const ecountVendor = target ? (isOpenEcountVendor(target.channel) ? ecountVendorOf(target.channel) : null) : ecountVendorFromFilename(filename);
+  const thkcRows = parseThkcWorkbookRows(matrix, destinationVendor, filename, ecountVendor);
+  const structured = thkcRows.length ? thkcRows : parseOrderPurchaseWorkbookRows(matrix, destinationVendor, ecountVendor);
   const generic = structured.length ? [] : parseGenericWorkbookRows(matrix);
   if (target) {
     const other = generic.map((row) => normalizeChannelName(cell(row, "source_system") || cell(row, "site") || cell(row, "erp"))).find((channel) => channel && channel !== target.channel);
@@ -1018,6 +1028,8 @@ const AUTO_PREPARE_CHANNELS = autoPreparationChannels(process.env.NEXT_PUBLIC_EN
 // 금액 확인 버튼과 자동 시작이 함께 쓰는 공통 검사. 부품 주문·수동 업체·시트 문제를 막는다.
 function preparationProblem(job: Job): string | null {
   if (isRecipientPurged(job)) return RECIPIENT_PURGED_BLOCK;
+  const ecountBlock = ecountSubmissionBlock(job);
+  if (ecountBlock) return ecountBlock;
   if (isPartsOrder(job)) return `${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`;
   const action = vendorAction(entryForJob(job) ?? normalizeChannelName(job.sourceSystem));
   if (action && !action.serverPrepare) return `${action.label} 업체는 자동 금액 확인 대상이 아닙니다. 발주 형태별 작업에서 진행해 주세요.`;
@@ -1111,6 +1123,7 @@ function VendorOrderActions({ job, loading, onNotice, onMarkDone, onUndoDone }: 
           <p className="text-xs text-slate-600">{action.kind === "ERP" ? "ERP 품목코드·거래처는 자동 확정하지 않습니다. 포털에서 품목·수량·납품처를 대조해 등록하세요." : "이 B2B몰은 아직 자동 주문이 연결되지 않았습니다. 사이트에서 상품·옵션·신규 배송지를 직접 입력하세요."}</p>
         </div>
       )}
+      {isEcountJob(job) ? <p role="note" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">{ECOUNT_PENDING_NOTICE}</p> : null}
       <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
         {done ? (
           <>
@@ -1339,6 +1352,14 @@ export default function OrderOpsApp() {
     [jobs],
   );
   const summary = viewMode === "orders" && showOrderDetail ? orderSummary : globalSummary;
+  // 이카운트 업체(화면에 연 업체만) 발주서는 만들어질 주문서를 계획해 보여 준다. 수령인 정보를 지운 작업은 보이지 않는다.
+  const ecountVendor = activeJob
+    ? (isRecipientPurged(activeJob) ? null : ecountVendorOf(activeJob.sourceSystem))
+    : ecountVendorOf(uploadTarget?.channel || previewRows[0]?.sourceSystem);
+  const ecountView = useMemo(
+    () => (ecountVendor && isOpenEcountVendor(ecountVendor) && rows.length ? buildEcountOrderView(ecountVendor, rows, ecountProductMap, activeJob?.ecountSplitRows) : null),
+    [ecountVendor, rows, activeJob?.ecountSplitRows],
+  );
 
   async function openJob(id: string) {
     const generation = ++uploadGeneration.current;
@@ -1459,19 +1480,26 @@ export default function OrderOpsApp() {
       const { normalRows, partsRows } = partitionOrderRows(previewRows);
       let job: { id: string } | undefined;
       const created: Job[] = [];
-      for (const batch of [normalRows, partsRows].filter(batch => batch.length)) {
-        const parts = batch === partsRows;
+      for (const sourceBatch of [normalRows, partsRows].filter(batch => batch.length)) {
+        const parts = sourceBatch === partsRows;
+        // 이카운트 업체 발주서는 주문서 계획을 먼저 만들어 보류 행·전체 상태를 작업에 함께 저장한다. 이 작업은 제출 대상이 아니다.
+        const ecountVendor = parts ? null : ecountVendorOf(uploadTarget?.channel || sourceBatch[0]?.sourceSystem);
+        const ecountSplitRows = ecountVendor ? partsRows.map((row) => row.lineNo) : [];
+        const ecountView = ecountVendor ? buildEcountOrderView(ecountVendor, sourceBatch, ecountProductMap, ecountSplitRows) : null;
+        const batch = ecountView ? applyEcountRowHolds(sourceBatch, ecountView) : sourceBatch;
         const readyRows = batch.filter((row) => row.status === "READY").length;
         const holdRows = batch.filter((row) => row.status === "HOLD").length;
         const failedRows = batch.filter((row) => row.status === "FAILED").length;
+        const planHold = ecountView?.status === "HOLD";
         job = await createOrderJob({
           filename,
           orderKind: parts ? PARTS_ORDER_KIND : "STANDARD",
           scheduleKey: parts ? null : uploadTarget?.key ?? null,
           selectedSheet,
           sourceWorkbook,
+          ...(ecountSplitRows.length ? { ecountSplitRows } : {}),
           sourceSystem: parts ? PARTS_ORDER_LABEL : uploadTarget?.channel || batch[0]?.sourceSystem || "미지정",
-          status: failedRows ? "FAILED" : holdRows ? "HOLD" : "READY",
+          status: failedRows ? "FAILED" : holdRows || planHold ? "HOLD" : "READY",
           totalRows: batch.length,
           readyRows,
           holdRows,
@@ -1488,6 +1516,7 @@ export default function OrderOpsApp() {
         if (job) created.push(job as unknown as Job);
       }
       let savedMessage = uploadTarget && vendorAction(uploadTarget.channel)?.manualDone ? `클라우드 작업으로 저장했습니다. 아래 ${vendorAction(uploadTarget.channel)?.label} 작업에서 초안을 만들고, 업체에 보낸 뒤 발주 완료로 표시하세요.` : "클라우드 작업으로 저장했습니다.";
+      if (created.some(item => isEcountJob(item))) savedMessage = `클라우드 작업으로 저장했습니다. ${ECOUNT_PENDING_NOTICE}`;
       // 허용 업체 작업은 저장 직후 금액 확인을 등록한다. 센터 행을 합친 저장 결과로 검사한다.
       const autoJob = created.find(item => item.orderKind !== PARTS_ORDER_KIND && AUTO_PREPARE_CHANNELS.includes(normalizeChannelName(item.sourceSystem)));
       if (autoJob) {
@@ -1537,6 +1566,7 @@ export default function OrderOpsApp() {
   }
 
   async function reviewWorkerResult(decision: "ACCEPTED" | "ON_HOLD", note = "") {
+    if (isEcountJob(activeJob)) { setMessage(ecountSubmissionBlock(activeJob) ?? ""); return; }
     if (!activeJob?.report || activeJob.status !== "AWAITING_REVIEW") return;
     setLoading(true);
     const reviewedAt = new Date().toISOString();
@@ -1614,6 +1644,7 @@ export default function OrderOpsApp() {
   }
 
   async function queueFinalSubmission(approvalCode: string) {
+    if (isEcountJob(activeJob)) { setMessage(ecountSubmissionBlock(activeJob) ?? ""); return; }
     if (isPartsOrder(activeJob)) { setMessage(`${PARTS_ORDER_LABEL}: 자동 준비·제출 대상이 아닙니다.`); return; }
     if (workbookProblem(activeJob)) return;
     if (!activeJob?.report || loading) return;
@@ -1758,7 +1789,7 @@ export default function OrderOpsApp() {
   const currentTitle = activeJob ? `${activeJob.orderKind === PARTS_ORDER_KIND ? PARTS_ORDER_LABEL + ' · ' : ''}${activeJob.filename}` : filename || "새 주문 파일";
   const sheetProblem = workbookProblem(activeJob ?? { filename, selectedSheet, sourceWorkbook, rows: previewRows });
   const activeAction = activeJob ? vendorAction(entryForJob(activeJob) ?? normalizeChannelName(activeJob.sourceSystem)) : null;
-  const serverPrepareBlocked = Boolean(activeAction && !activeAction.serverPrepare);
+  const serverPrepareBlocked = Boolean(activeAction && !activeAction.serverPrepare) || isEcountJob(activeJob);
   const vendorDialogItem = vendorDialogKey ? vendorBoard(jobs, new Date(), vendorNoOrders).find((item) => item.key === vendorDialogKey) ?? null : null;
   const duplicateFiles = duplicateOrderFiles(activeJob ?? { filename, sourceSystem: previewRows[0]?.sourceSystem }, jobs);
 
@@ -1956,6 +1987,7 @@ export default function OrderOpsApp() {
 
             {!activeJob && uploadTarget ? <p className="border-b border-[#d5dae1] bg-emerald-50/60 px-4 py-3 text-sm text-emerald-900">업체 카드에서 올린 발주서: {uploadTarget.channel} · {vendorAction(uploadTarget.channel)?.label ?? uploadTarget.method} · 저장하면 이 업체 회차의 오늘 발주로 표시됩니다.</p> : null}
             {activeJob && activeAction?.manualDone ? <div className="border-b border-[#d5dae1] p-4">{vendorNotice ? <p className="mb-3 rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{vendorNotice}</p> : null}<VendorOrderActions job={activeJob} loading={loading} onNotice={setVendorNotice} onMarkDone={(job) => void markVendorOrderDone(job)} onUndoDone={(job) => void undoVendorOrderDone(job)} /></div> : null}
+            {ecountView ? <EcountOrderPanel view={ecountView} saved={Boolean(activeJob)} /> : null}
             {activeJob?.scheduledPreparation ? <p className="border-b border-[#d5dae1] px-4 py-3 text-sm text-slate-600">준비 예약: {formatDateTime(activeJob.scheduledPreparation.runAt)} · 접수마감: {formatDateTime(activeJob.scheduledPreparation.receiptDeadlineAt)} · 실제 제출은 검토·최종 승인 후 실행</p> : null}
 
             <Tabs defaultValue="rows" className="p-4">
@@ -2112,6 +2144,8 @@ function WorkerHeartbeatBadge({ status }: { status: { lastSeenAt?: string; state
 
 function submissionProblem(job: Job, now = Date.now()): string | null {
   if (isRecipientPurged(job)) return RECIPIENT_PURGED_BLOCK;
+  const ecountBlock = ecountSubmissionBlock(job);
+  if (ecountBlock) return ecountBlock;
   const report = job.report;
   if (!["보필", "이로움", "THK", "THKC", "eroum"].includes(job.sourceSystem ?? "")) return "실제 주문은 보필·이로움만 가능합니다. 다른 업체의 제출은 잠겨 있습니다.";
   if (job.sourceSystem !== "보필" && job.rows?.length !== 1) return "이로움 첫 제출은 한 배송지 한 상품 행만 가능합니다.";
@@ -2153,6 +2187,10 @@ function WorkerReviewPanel({
           : "이전 결과는 새 실행의 승인에 사용할 수 없습니다. 처리가 끝나면 이 화면에 최신 결과가 표시됩니다."}
       />
     );
+  }
+
+  if (isEcountJob(job)) {
+    return <EmptyPanel title="이카운트 주문 저장 기능은 준비 중입니다" text="이카운트 업체 작업은 주문서 내용 확인용으로만 저장됩니다. 금액 확인·검토 수락·주문 확정은 아직 사용할 수 없습니다. 위의 주문서 미리보기에서 보류 사유를 확인하세요." />;
   }
 
   if (!job?.report) {
@@ -3235,6 +3273,104 @@ function OrderRowsPanel({ rows }: { rows: OrderRow[] }) {
       ))}
       </div>
     </div>
+  );
+}
+
+// 이카운트 업체 주문서 미리보기. 만들어질 주문서 내용과 보류 사유만 보여 주며 이카운트에는 아무것도 보내지 않는다.
+function EcountOrderPanel({ view, saved }: { view: ReturnType<typeof buildEcountOrderView>; saved: boolean }) {
+  const ready = view.status === "READY";
+  const quantityMatches = view.totals.sourceQuantity === view.totals.plannedQuantity && !view.totals.sourceQuantityUnknownRows;
+  return (
+    <section aria-label="이카운트 주문서 미리보기" className="space-y-4 border-b border-[#d5dae1] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-base font-semibold">{view.vendor} 주문서 미리보기</h3>
+        <Badge className={ready ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-800"}>전체 {view.statusLabel}</Badge>
+        <span className="text-xs text-slate-600">{saved ? "저장된 작업" : "저장 전"} · 발주서 전체가 주문서 {view.orders.length || 0}장</span>
+      </div>
+      <p role="note" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">{ECOUNT_PENDING_NOTICE}</p>
+      <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+        <div className="rounded-lg border border-[#d5dae1] p-3"><dt className="text-xs text-slate-600">주문서 줄 수</dt><dd className="text-lg font-bold tabular-nums">{view.totals.lineCount}줄</dd></div>
+        <div className="rounded-lg border border-[#d5dae1] p-3"><dt className="text-xs text-slate-600">원본 총수량(발주서 전체)</dt><dd className="text-lg font-bold tabular-nums">{view.totals.sourceQuantityUnknownRows ? "계산 불가" : `${view.totals.sourceQuantity}개`}</dd></div>
+        <div className={`rounded-lg border p-3 ${quantityMatches ? "border-[#d5dae1]" : "border-red-300 bg-red-50"}`}><dt className="text-xs text-slate-600">주문서 총수량</dt><dd className="text-lg font-bold tabular-nums">{view.totals.plannedQuantity}개{quantityMatches ? " · 일치" : " · 다름"}</dd></div>
+      </dl>
+      {view.orderReasons.length ? (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+          <p className="font-semibold">주문서 전체 보류 사유</p>
+          <ul className="mt-1 list-inside list-disc break-words">{view.orderReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+        </div>
+      ) : null}
+      {view.heldRows.length ? (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-semibold">보류된 원본 행 {view.heldRows.length}개 · 한 행이라도 보류면 주문서 전체가 보류입니다</p>
+          <ul className="mt-1 space-y-1 break-words">{view.heldRows.map((entry) => <li key={String(entry.rowNo)}><span className="font-semibold">원본 {entry.rowNo}행</span>: {entry.reasons.join(" / ")}</li>)}</ul>
+        </div>
+      ) : null}
+      {view.reviewFlags?.length ? <ul className="list-inside list-disc text-xs text-slate-700">{view.reviewFlags.map((flag) => <li key={flag}>{flag}</li>)}</ul> : null}
+      {view.orders.map((order) => (
+        <article key={order.key} aria-label={order.title} className="space-y-2 rounded-xl border border-[#d5dae1] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="font-semibold">{order.title}</h4>
+            <Badge className={order.status === "READY" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-800"}>{order.status === "READY" ? "준비됨" : "보류"}</Badge>
+            <span className="text-sm text-slate-700">줄 {order.lineCount}개 · 총수량 {order.totalQuantity}개</span>
+          </div>
+          <div role="region" aria-label={`${order.title} 줄 목록`} tabIndex={0} className="max-h-[50vh] overflow-auto">
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader><TableRow><TableHead className="w-24">줄 · 원본 행</TableHead><TableHead>수취인</TableHead><TableHead className="min-w-[8.5rem]">연락처</TableHead><TableHead>주소</TableHead><TableHead>상품</TableHead><TableHead className="w-20">수량</TableHead><TableHead>비고</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {order.lines.map((line) => (
+                    <TableRow key={line.no}>
+                      <TableCell className="whitespace-nowrap tabular-nums">줄 {line.no}<div className="text-xs text-slate-600">원본 {line.rowNo}행</div></TableCell>
+                      <TableCell className="max-w-[240px] whitespace-normal break-words">{line.recipient || "-"}<EcountRecipientHow line={line} /></TableCell>
+                      <TableCell className="whitespace-nowrap">{line.phone}</TableCell>
+                      <TableCell className="max-w-[260px] whitespace-normal break-words">{line.address}</TableCell>
+                      <TableCell className="max-w-[240px] whitespace-normal break-words"><EcountItem line={line} /></TableCell>
+                      <TableCell className="whitespace-normal tabular-nums">{line.quantity}{line.truckRequest ? <div className="text-xs text-slate-600">용차·화물 요청: 수량 합침</div> : null}</TableCell>
+                      <TableCell className="max-w-[200px] whitespace-normal break-words">{line.memo || "-"}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <div className="space-y-2 md:hidden">
+              {order.lines.map((line) => (
+                <article key={line.no} className="rounded-lg border border-[#d5dae1] p-3 text-sm">
+                  <p className="text-xs text-slate-600">줄 {line.no} · 원본 {line.rowNo}행</p>
+                  <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
+                    <dt className="text-slate-600">수취인</dt><dd className="break-words">{line.recipient || "-"}<EcountRecipientHow line={line} /></dd>
+                    <dt className="text-slate-600">연락처</dt><dd className="break-all">{line.phone}</dd>
+                    <dt className="text-slate-600">주소</dt><dd className="break-words">{line.address}</dd>
+                    <dt className="text-slate-600">상품</dt><dd className="break-words"><EcountItem line={line} /></dd>
+                    <dt className="text-slate-600">수량</dt><dd>{line.quantity}개{line.truckRequest ? " (용차·화물 요청: 수량 합침)" : ""}</dd>
+                    <dt className="text-slate-600">비고</dt><dd className="break-words">{line.memo || "-"}</dd>
+                  </dl>
+                </article>
+              ))}
+            </div>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+type EcountLine = ReturnType<typeof buildEcountOrderView>["orders"][number]["lines"][number];
+
+function EcountRecipientHow({ line }: { line: EcountLine }) {
+  return (
+    <>
+      {line.recipientHow ? <div className="text-xs text-slate-600">정한 방식: {line.recipientHow}</div> : null}
+      {line.destinationText ? <div className="break-words text-xs text-slate-600">발주서 원문: {line.destinationText}</div> : null}
+    </>
+  );
+}
+
+function EcountItem({ line }: { line: EcountLine }) {
+  return (
+    <>
+      <span className="font-medium">{line.productText || "-"}</span>
+      <div className="text-xs text-slate-600">{line.itemCode ? `이카운트 품목코드 ${line.itemCode}${line.itemName ? ` · ${line.itemName}` : ""}` : "이카운트 품목 연결 안 됨"}</div>
+    </>
   );
 }
 

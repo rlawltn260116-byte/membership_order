@@ -8,6 +8,7 @@ import { sourceRowKey, ledgerReservation, usesHttp, runnableHttpJob } from "../b
 import { submissionContent, approvalTimeStatus, approvalHoldReason } from "../order-approval.mjs";
 import { workbookProblem, type SourceWorkbook } from "../workbook-policy.mjs";
 import { isPartsOrder, PARTS_ORDER_LABEL } from "../order-classification.mjs";
+import { isEcountJob } from "../ecount-guard.mjs";
 import { centerOrderContext, SITE_RECIPIENT_REQUIRED_REASON } from "../b2b-destination.mjs";
 import { centerReservationProblem, updateJobWithCenters, type CenterRoot } from "../center-queue.mjs";
 
@@ -158,6 +159,8 @@ async function claimJob(jobId: string, canClaim: (job: OrderJob) => boolean = ()
     if (!current || !["QUEUED", "SUBMIT_QUEUED"].includes(current.status ?? "")) return;
     // 수령인 정보를 지운 작업(90일 경과)은 어떤 경우에도 다시 실행하지 않는다.
     if ((current as OrderJob & { recipientPurge?: unknown }).recipientPurge) return;
+    // 이카운트 업체 작업은 이번 단계에서 어떤 실행 경로로도 선점하지 않는다(저장 기능 준비 중).
+    if (isEcountJob(current)) return;
     if (!canClaim(current)) return;
     if (centerReservationProblem(root, { ...current, id: jobId })) return;
     if (current.scheduledPreparation && process.env.ENABLE_ORDER_PREPARATION_SCHEDULING !== "true") return;

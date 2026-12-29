@@ -212,6 +212,23 @@ class CommonTest(unittest.TestCase):
     def test_integral_float_and_string_quantities_are_accepted(self):
         self.assertEqual([P.parse_quantity(v) for v in (2, 2.0, '2', ' 3 ')], [2, 2, 2, 3])
 
+    def test_quantity_text_rules_match_the_screen_version(self):
+        # 화면(JavaScript) 판과 같은 규칙: 숫자와 소수점만, 지수·밑줄·전각 숫자·불리언은 받지 않는다.
+        for bad in ('1e1', '1_0', '٣', '１２', '1.5', '', '-1', '0', '0.0', True, False, None, [2], {}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(P.parse_quantity(bad))
+        self.assertEqual([P.parse_quantity(v) for v in ('00012', '0012.00', 5.0)], [12, 12, 5])
+
+    def test_quantity_above_the_limit_is_hold_without_exploding_into_lines(self):
+        plan = P.plan_ecount_orders(P.MYEONGSEONG, [row(1, P.MAX_ROW_QUANTITY), row(2, P.MAX_ROW_QUANTITY + 1)])
+        self.assertEqual(plan['status'], 'HOLD')
+        self.assertEqual(plan['unplaced_rows'], [2])
+        self.assertIn(P.QUANTITY_LIMIT_REASON, plan['row_issues'][0]['reasons'])
+        self.assertEqual(len(plan['orders'][0]['lines']), P.MAX_ROW_QUANTITY)
+        huge = P.plan_ecount_orders(P.MYEONGSEONG, [row(1, '99999999999999999999')])
+        self.assertEqual(huge['orders'], [])
+        self.assertEqual(huge['status'], 'HOLD')
+
     def test_missing_required_values_are_hold(self):
         for field in ('recipient', 'phone', 'address'):
             for blank in ('', '  ', None):

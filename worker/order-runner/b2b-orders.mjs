@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { submissionContent, approvalTimeStatus, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
+import { ecountSubmissionBlock, isEcountJob } from "./ecount-guard.mjs";
 import { resolveBofeelPostcode, withoutRepeatedExtra } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
@@ -78,6 +79,8 @@ export function eroumSubmissionJob(job, env = process.env) {
 }
 
 export function runnableHttpJob(job, env = process.env) {
+  // 이카운트 업체 작업은 이번 단계에서 어떤 준비·제출 경로로도 실행하지 않는다(보필·이로움 판별은 그대로).
+  if (isEcountJob(job)) return false;
   return bofeelOnlyJob(job) || eroumPreparationJob(job, env) || eroumSubmissionJob(job, env);
 }
 
@@ -308,6 +311,8 @@ export function planOrders(job) {
 }
 
 export function submissionProblem(job, env = process.env, time = Date.now()) {
+  const ecountBlock = ecountSubmissionBlock(job);
+  if (ecountBlock) return ecountBlock;
   if (env.ENABLE_B2B_HTTP_SUBMIT !== "true") return "HTTP 주문 제출 잠금이 켜져 있습니다.";
   const review = job.dashboardReview ?? {};
   if (job.executionMode !== "SUBMIT" || job.claimedFromStatus !== "SUBMIT_QUEUED" || review.reviewedFromStatus !== "REVIEWED" || review.decision !== "ACCEPTED" || review.finalSubmissionApproved !== true) return "검토 완료와 운영 페이지 주문 확정 이력이 필요합니다.";

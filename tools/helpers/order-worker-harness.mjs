@@ -8,6 +8,7 @@ import { submissionContent, approvalTimeStatus, approvalHoldReason } from '../..
 import { workbookProblem } from '../../worker/order-runner/workbook-policy.mjs';
 import { applySchedule, setScheduleFailure, preparationDue, reservationProblem } from '../../worker/order-runner/schedule.mjs';
 import { isPartsOrder, PARTS_ORDER_LABEL } from '../../worker/order-runner/order-classification.mjs';
+import { isEcountJob } from '../../worker/order-runner/ecount-guard.mjs';
 import { centerReservationProblem, updateJobWithCenters } from '../../worker/order-runner/center-queue.mjs';
 
 export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {}, { retryTransactions = false, scheduleSettings = null, scheduleReadError = false } = {}) {
@@ -48,7 +49,7 @@ export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {},
       forEach: callback => Object.entries(jobs).forEach(([key, job]) => callback({ key, val: () => structuredClone(job) })),
     }) }) }),
   }) };
-  const context = vm.createContext({ process: { env }, Buffer, Date, createHash, randomUUID, timingSafeEqual, database,
+  const context = vm.createContext({ process: { env }, Buffer, Date, createHash, randomUUID, timingSafeEqual, database, isEcountJob,
     queuePath: 'jobs', workerId: '모의워커', now: () => new Date().toISOString(),
     usesHttp: job => usesHttp(job, env), runnableHttpJob: job => runnableHttpJob(job, env), ledgerReservation,
     submissionContent, approvalTimeStatus, approvalHoldReason, workbookProblem, applySchedule, setScheduleFailure, preparationDue, reservationProblem, prepareHttpJob, isPartsOrder, PARTS_ORDER_LABEL, centerReservationProblem, updateJobWithCenters,

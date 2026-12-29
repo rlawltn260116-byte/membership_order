@@ -8,6 +8,7 @@ import { entryForJob, manualDonePatch, manualDoneUndoPatch, vendorAction } from 
 import { hasItemRounds, itemRound } from './item-rounds.mjs';
 import { deleteTargets, jobDeleteBlock } from './job-selection.mjs';
 import { isRecipientPurged, RECIPIENT_PURGED_BLOCK } from './recipient-retention.mjs';
+import { ecountTransitionProblem } from './ecount-guard.mjs';
 
 const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 export const koreaDay = (now = new Date()) => new Date(new Date(now).getTime() + 9 * 3600000).toISOString().slice(0, 10);
@@ -165,6 +166,9 @@ export function uploadCenterEntries(root, prepared, partsJobId, now) {
 export function createJobWithCenters(root, id, input, now) {
   if (jobs(root)[id]) throw new Error('이미 저장한 작업입니다. 목록을 새로 불러오세요.');
   const job = { ...input, id, rows: [...(input.rows || [])], createdAt: now, updatedAt: now };
+  // 이카운트 업체 작업은 실행 대기·승인 상태로 만들 수 없다(저장 기능 준비 중).
+  const ecountBlock = ecountTransitionProblem(job);
+  if (ecountBlock) throw new Error(ecountBlock);
   const channel = supplierChannel(job.sourceSystem);
   const round = jobRound(job, channel);
   if (round) job.scheduleKey = round;
@@ -245,6 +249,9 @@ export function updateJobWithCenters(root, id, patch, now, worker = false) {
     for (const key of keys.slice(0, -1)) target = target[key] = { ...(target[key] || {}) };
     target[keys.at(-1)] = value;
   }
+  // 이카운트 업체 작업은 실행 대기·검토·승인·제출 상태로 바꿀 수 없다. 사람이 포털에서 직접 주문한 뒤의 완료 표시는 허용한다.
+  const ecountBlock = ecountTransitionProblem(job);
+  if (ecountBlock) throw new Error(ecountBlock);
   const ids = (current.rows || []).filter(row => row.centerQueueId).map(row => row.centerQueueId);
   const manualDone = ids.length && job.status === 'COMPLETED' && !current.vendorOrderDone?.doneAt && patch.vendorOrderDone?.doneAt;
   const manualUndo = ids.length && current.status === 'COMPLETED' && current.vendorOrderDone?.doneAt && patch.vendorOrderDone === null;

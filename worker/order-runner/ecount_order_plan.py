@@ -44,12 +44,22 @@ def _text(value):
     return ' '.join(value.split()) if isinstance(value, str) else ''
 
 
+# 수량 한 칸의 상한. 수량 N은 줄 N개가 되므로(명성실버케어) 오타 하나가 줄 수백만 개를 만들지 않게 막는다.
+MAX_ROW_QUANTITY = 1000
+QUANTITY_LIMIT_REASON = f'수량이 상한({MAX_ROW_QUANTITY})을 넘음: 확인 필요'
+# 숫자(0-9)와 소수점만 받는다. 지수 표기·밑줄·전각/아랍 숫자는 Decimal이 받아도 받지 않는다(화면 JS와 같은 규칙).
+_QUANTITY_TEXT = re.compile(r'[0-9]+(?:\.[0-9]+)?')
+
+
 def parse_quantity(value):
-    """양의 정수만 받는다. 2, 2.0, '2'는 2. 그 밖(0·음수·소수·문자·불리언)은 None."""
+    """양의 정수만 받는다. 2, 2.0, '2'는 2. 그 밖(0·음수·소수·문자·불리언·지수 표기)은 None."""
     if isinstance(value, bool) or value is None:
         return None
+    text = str(value).strip()
+    if not _QUANTITY_TEXT.fullmatch(text):
+        return None
     try:
-        number = Decimal(str(value).strip())
+        number = Decimal(text)
     except (InvalidOperation, ValueError):
         return None
     if not number.is_finite() or number <= 0 or number != number.to_integral_value():
@@ -106,6 +116,9 @@ def _normalize_rows(rows):
         qty = parse_quantity(raw.get('quantity'))
         if qty is None:
             issue(row_no, '수량이 양의 정수가 아님', False)
+        elif qty > MAX_ROW_QUANTITY:
+            issue(row_no, QUANTITY_LIMIT_REASON, False)
+            qty = None
         row['quantity'] = qty
         unspecified = is_unspecified_product(row)
         if unspecified:
