@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { usesHttp, ledgerReservation, runnableHttpJob } from '../../worker/order-runner/b2b-orders.mjs';
+import { usesHttp, ledgerReservation, runnableHttpJob, vendorFor } from '../../worker/order-runner/b2b-orders.mjs';
 import { submissionContent, approvalTimeStatus, approvalHoldReason } from '../../worker/order-runner/order-approval.mjs';
 import { workbookProblem } from '../../worker/order-runner/workbook-policy.mjs';
 import { applySchedule, setScheduleFailure, preparationDue, reservationProblem } from '../../worker/order-runner/schedule.mjs';
@@ -51,7 +51,7 @@ export async function workerHarness(jobs, env, prepareHttpJob, centerQueue = {},
   }) };
   const context = vm.createContext({ process: { env }, Buffer, Date, createHash, randomUUID, timingSafeEqual, database, isEcountJob,
     queuePath: 'jobs', workerId: '모의워커', now: () => new Date().toISOString(),
-    usesHttp: job => usesHttp(job, env), runnableHttpJob: job => runnableHttpJob(job, env), ledgerReservation,
+    usesHttp: job => usesHttp(job, env), runnableHttpJob: job => runnableHttpJob(job, env), vendorFor, ledgerReservation,
     submissionContent, approvalTimeStatus, approvalHoldReason, workbookProblem, applySchedule, setScheduleFailure, preparationDue, reservationProblem, prepareHttpJob, isPartsOrder, PARTS_ORDER_LABEL, centerReservationProblem, updateJobWithCenters,
     console: { log: () => {} }, chromium: { launch: () => { throw new Error('이 시험은 Playwright 실행 금지'); } },
     fetch: async (url, options) => {

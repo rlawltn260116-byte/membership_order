@@ -4,6 +4,8 @@ export function groupApprovedAmount(job: unknown, lineNos: number[]): ApprovedAm
 export const APPROVED_AMOUNT_MISSING: string;
 export const APPROVED_AMOUNT_TEXT_MISMATCH: string;
 export function approvalAmountProblem(job: unknown): string | null;
+export const EROUM_DESTINATION_SCOPE_REASON: string;
+export function eroumDestinationProblem(job: unknown): string | null;
 export function submissionContent(job: unknown): string;
 export const APPROVAL_MAX_AGE_MS: number;
 export const APPROVAL_MAX_CLOCK_SKEW_MS: number;

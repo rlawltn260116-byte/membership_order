@@ -61,6 +61,20 @@ export function approvalAmountProblem(job) {
   return [...groups.values()].every(lineNos => groupApprovedAmount(job, lineNos)) ? null : APPROVED_AMOUNT_MISSING;
 }
 
+// 운영 페이지의 이로움 주문하기 전 검사(12-29). 금액 확인 결과에서 배송지 묶음(orderGroup)마다 상품 한 행이어야 한다.
+// 워커의 eroumScopeProblem(b2b-orders.mjs)과 같은 규칙이며 워커가 원본 행으로 다시 검사한다.
+export const EROUM_DESTINATION_SCOPE_REASON = "이로움은 배송지마다 상품 한 행만 주문할 수 있습니다. 같은 배송지에 상품이 2행 이상이거나 배송지 묶음을 확인하지 못하면 보류합니다.";
+export function eroumDestinationProblem(job) {
+  const rows = Array.isArray(job?.rows) ? job.rows : [];
+  const details = Array.isArray(job?.report?.details) ? job.report.details : [];
+  if (!rows.length || rows.length > 30 || details.length !== rows.length) return EROUM_DESTINATION_SCOPE_REASON;
+  const lineNos = rows.map((row, index) => row?.lineNo ?? index + 1);
+  const groups = details.map(detail => detail?.orderGroup);
+  if (new Set(lineNos).size !== lineNos.length || !lineNos.every(lineNo => details.filter(detail => detail?.lineNo === lineNo).length === 1) ||
+      groups.some(group => !Number.isSafeInteger(group) || group < 1) || new Set(groups).size !== groups.length) return EROUM_DESTINATION_SCOPE_REASON;
+  return null;
+}
+
 export function submissionContent(job) {
   const fields = ["lineNo", "sourceSystem", "orderId", "productName", "option", "quantity", "expectedPrice",
     "recipientName", "recipientPhone", "zipcode", "address", "addressDetail", "memo", "destination",

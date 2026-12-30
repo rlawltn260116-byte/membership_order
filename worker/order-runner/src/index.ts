@@ -4,7 +4,7 @@ import { getDatabase } from "firebase-admin/database";
 import { chromium, type Browser, type Page } from "playwright";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { prepareHttpJob } from "../b2b-queue.mjs";
-import { sourceRowKey, ledgerReservation, usesHttp, runnableHttpJob } from "../b2b-orders.mjs";
+import { sourceRowKey, ledgerReservation, usesHttp, runnableHttpJob, vendorFor } from "../b2b-orders.mjs";
 import { submissionContent, approvalTimeStatus, approvalHoldReason } from "../order-approval.mjs";
 import { workbookProblem, type SourceWorkbook } from "../workbook-policy.mjs";
 import { isPartsOrder, PARTS_ORDER_LABEL } from "../order-classification.mjs";
@@ -585,11 +585,13 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
   const suppliedContentProof = job.dashboardReview?.contentApprovalProof ?? "";
   const contentProofValid = /^[a-f0-9]{64}$/.test(suppliedContentProof) &&
     timingSafeEqual(Buffer.from(expectedContentProof), Buffer.from(suppliedContentProof));
+  // 여러 행 확정은 HTTP 보필과 HTTP 이로움(배송지마다 상품 한 행, 12-29)만 허용한다. 세부 범위는 prepareHttpJob·submissionProblem이 다시 검사한다.
+  const multiRowHttp = usesHttp(job) && (job.sourceSystem === "보필" || vendorFor(job.sourceSystem) === "eroum");
   const submitApproved =
     submitMode &&
     job.claimedFromStatus === "SUBMIT_QUEUED" &&
     job.dashboardReview?.reviewedFromStatus === "REVIEWED" &&
-    (rows.length === 1 || (usesHttp(job) && job.sourceSystem === "보필")) &&
+    (rows.length === 1 || multiRowHttp) &&
     approvalKey.length >= 12 &&
     approvalProofValid &&
     contentProofValid &&
@@ -611,7 +613,7 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
   } else if (scheduleProblem) {
     for (const [index, row] of rows.entries()) details.push({ lineNo: row.lineNo ?? index + 1, status: "HOLD", reason: scheduleProblem });
   } else if (submitMode && !submitApproved) {
-    const reason = rows.length !== 1 && !(usesHttp(job) && job.sourceSystem === "보필")
+    const reason = rows.length !== 1 && !multiRowHttp
       ? "현재 실제 주문 확정은 안전 검증을 위해 한 번에 1행만 지원합니다. 주문을 나눠서 처리해 주세요."
       : approvalKey.length < 12
         ? "서버에 최종 주문 승인 코드가 설정되지 않았습니다."
@@ -676,7 +678,7 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
     shippingNoticeRows,
     submittedRows,
     reviewState: failedRows || holdRows ? "BLOCKED" : completed ? "COMPLETED" : "WAITING_FOR_DASHBOARD",
-    canSubmit: !submitMode && (rows.length === 1 || (httpMode && job.sourceSystem === "보필")) && successRows === rows.length && failedRows === 0 && holdRows === 0 && (!httpMode || httpCanSubmit),
+    canSubmit: !submitMode && (rows.length === 1 || multiRowHttp) && successRows === rows.length && failedRows === 0 && holdRows === 0 && (!httpMode || httpCanSubmit),
     transport: httpMode ? "HTTP" : "Playwright",
     details,
   };

@@ -7,7 +7,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { submissionContent, approvalTimeStatus, groupApprovedAmount, approvedAmount, APPROVED_AMOUNT_MISSING } from "./order-approval.mjs";
 import { workbookProblem } from "./workbook-policy.mjs";
 import { ecountSubmissionBlock, isEcountJob } from "./ecount-guard.mjs";
-import { resolveBofeelPostcode, withoutRepeatedExtra } from "./bofeel-postcode.mjs";
+import { resolveBofeelPostcode, resolveEroumPostcode, withoutRepeatedExtra } from "./bofeel-postcode.mjs";
 
 export const catalog = JSON.parse(readFileSync(new URL("./data/b2b-product-map.json", import.meta.url), "utf8"));
 export const EROUM_OPTION_UNVERIFIED_REASON = '옵션은 상세 화면에 표시되지 않아 확인하지 못함';
@@ -182,9 +182,10 @@ export function normalizeRow(row, job, index) {
   let address = originalAddress;
   const phone = norm(row.recipientPhone ?? row["납품처전화번호"]).replace(/[\s-]/g, "");
   let detail = norm(row.addressDetail), postcode = norm(row.zipcode);
-  let postcodeReason = "", postcodeDecision = /^\d{5}$/.test(postcode) ? "입력 우편번호 형식 확인" : "우편번호 미확정";
-  if (vendor === "bofeel" && row.postcodeSearchResponse !== undefined) {
-    const resolved = resolveBofeelPostcode(originalAddress, row.postcodeSearchResponse);
+  let postcodeReason = "", searchedAddress = false, postcodeDecision = /^\d{5}$/.test(postcode) ? "입력 우편번호 형식 확인" : "우편번호 미확정";
+  // 이로움도 PREPARE에서 저장한 보필몰 우편번호 검색 근거로 같은 엄격 규칙을 적용한다(12-29). 제출 단계는 다시 조회하지 않는다.
+  if ((vendor === "bofeel" || vendor === "eroum") && row.postcodeSearchResponse !== undefined) {
+    const resolved = (vendor === "eroum" ? resolveEroumPostcode : resolveBofeelPostcode)(originalAddress, row.postcodeSearchResponse);
     postcodeDecision = resolved.decision === "USE" ? `우편번호 확정: ${resolved.postcode}` : resolved.reason;
     if (resolved.decision === "HOLD") postcodeReason = resolved.reason;
     else if (postcode && postcode !== resolved.postcode) postcodeDecision = postcodeReason = "우편번호 보류: 입력한 우편번호와 검색 결과가 다릅니다.";
@@ -192,12 +193,17 @@ export function normalizeRow(row, job, index) {
       address = resolved.roadAddress;
       detail = [resolved.detail, detail].filter(Boolean).join(" ");
       postcode = resolved.postcode;
+      searchedAddress = true;
     }
   }
   // 보필 주문서는 나머지 주소가 필수다(12-15 사이트 거절 "필수항목: 나머지 주소"). 전체 주소는 그대로 두고 빈 칸만 "-"로 채운다.
   // 중복 방지 키는 줄이기 전 값으로 만들어 이미 주문한 발주서를 다시 올려도 같은 행으로 알아본다.
-  const keyDetail = vendor === "bofeel" && !detail ? "-" : detail;
+  // 이로움 키는 검색 결과와 무관한 발주서 원문 주소·상세주소로 만든다. 우편번호 자동 조회 전(직접 입력 우편번호) 키와 같다.
+  const keyDetail = vendor === "bofeel" && !detail ? "-" : vendor === "eroum" ? norm(row.addressDetail) : detail;
+  const keyAddress = vendor === "eroum" ? originalAddress : address;
   if (vendor === "bofeel") detail = withoutRepeatedExtra(address, detail) || "-";
+  // 이로움 나머지 주소(od_b_addr2)는 필수가 아니므로 비어 있으면 그대로 둔다. 주소 괄호와 같은 동·건물명만 뺀다.
+  if (vendor === "eroum" && searchedAddress) detail = withoutRepeatedExtra(address, detail);
   const lineNo = row.lineNo ?? index + 1;
   const sourceLineNo = row.centerQueueId ? row.sourceLineNo : lineNo;
   const quantity = String(row.quantity ?? row["주문수량"] ?? "").trim();
@@ -225,7 +231,7 @@ export function normalizeRow(row, job, index) {
   if (!file || !/^20\d{6}$/.test(date)) reason ||= "중복 방지에 필요한 원본 파일명·날짜가 없습니다.";
   // 주문번호는 참고값이다. 수정본 접미어를 제거한 파일 계열과 원본 행 내용을 메모리에서 해시한다.
   const sourceKey = createHash("sha256").update(JSON.stringify(["source-row-v2", vendor, file, date, sourceLineNo,
-    name, address, keyDetail, phone, mapped.model ?? norm(row.productName ?? row["품명"]), mapped.optionId ?? norm(row.option), Number(quantity)])).digest("hex");
+    name, keyAddress, keyDetail, phone, mapped.model ?? norm(row.productName ?? row["품명"]), mapped.optionId ?? norm(row.option), Number(quantity)])).digest("hex");
   const destinationSourceKey = createHash("sha256").update(JSON.stringify([vendor, name, originalAddress, norm(row.addressDetail), phone])).digest("hex");
   return { lineNo, sourceSheet: row.sourceSheet, ...(row.centerQueueId ? { centerQueueId: row.centerQueueId, sourceLineNo, sourceFile: row.sourceFile, sourceDate: row.sourceDate, selectedSheet: row.selectedSheet, sourceWorkbook: row.sourceWorkbook } : {}), vendor, orderId, quantity: Number(quantity), expectedPrice: row.expectedPrice ?? "", recipient, sourceKey, destinationSourceKey, mapping: mapped, postcodeDecision,
     ...classification, ...center, recipientSource: row.recipientSource || analysis?.recipientSource || (row.recipientName ? "기존 수취인" : center.recipientSource),
@@ -310,6 +316,17 @@ export function planOrders(job) {
   return { rows, groups: [...groups.values()], partsOrders: rows.filter(row => row.partsOrder) };
 }
 
+// 이로움 제출 범위(사용자 지시 12-29): 배송지마다 상품 한 행, 배송지는 여러 곳 가능. 같은 배송지 상품 2행 이상과
+// 다른 업체 행이 섞인 작업은 보류한다. 설치비·도서산간비 0원과 월 마감 정산은 승인 금액(approvedAmount)에서 따로 검사한다.
+export const EROUM_SCOPE_REASON = "이로움은 배송지마다 상품 한 행만 주문할 수 있습니다. 같은 배송지에 상품이 2행 이상이거나 다른 업체 행이 섞이면 보류합니다.";
+export const EROUM_NOT_SENT_REASON = "앞 주문 결과 확인 전이라 보내지 않음";
+export function eroumScopeProblem(job, plan = planOrders(job)) {
+  if (!plan.groups.some(group => group.vendor === "eroum")) return null;
+  const rows = Array.isArray(job?.rows) ? job.rows.length : 0;
+  return plan.groups.every(group => group.vendor === "eroum" && group.rows.length === 1) &&
+    plan.groups.length === rows && rows > 0 && rows <= 30 ? null : EROUM_SCOPE_REASON;
+}
+
 export function submissionProblem(job, env = process.env, time = Date.now()) {
   const ecountBlock = ecountSubmissionBlock(job);
   if (ecountBlock) return ecountBlock;
@@ -320,8 +337,9 @@ export function submissionProblem(job, env = process.env, time = Date.now()) {
   if (!plan.groups.length || plan.groups.some(group => !httpSubmitAllowed(group.vendor, env))) return "HTTP 제출 허용 업체 목록에 없는 업체입니다.";
   if (plan.groups.some(group => group.vendor === 'eroum') &&
       (env.ENABLE_EROUM_HTTP_PREPARE !== 'true' || env.EROUM_REFERENCE_PAYMENT_CONFIRMED !== 'true')) return '이로움 준비 설정과 기존 성공 주문의 월 마감 정산 확인이 필요합니다.';
-  if (!job.rows?.length || plan.rows.some(row => row.status !== "READY") ||
-      (plan.groups.some(group => group.vendor === 'eroum') && (job.rows.length !== 1 || plan.groups.length !== 1))) return "이로움 첫 제출은 한 배송지 한 상품 행만 가능합니다.";
+  if (!job.rows?.length || plan.rows.some(row => row.status !== "READY")) return "보류된 행이 있어 주문할 수 없습니다. 행별 사유를 확인해 주세요.";
+  const eroumProblem = eroumScopeProblem(job, plan);
+  if (eroumProblem) return eroumProblem;
   const key = env.FINAL_SUBMISSION_APPROVAL_KEY ?? "";
   const request = review.submissionRequestId ?? "";
   if (approvalTimeStatus(review.finalSubmissionApprovedAt, time) !== "ok") return "최종 승인이 만료되었거나 시각이 잘못되었습니다.";

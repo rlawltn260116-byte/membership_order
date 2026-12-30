@@ -496,7 +496,7 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
     if not groups or len(groups) > 30 or sum(len(g['rows']) for g in groups) > 30:
         raise LoginError('실행당 준비 범위 초과')
     if vendor == 'eroum' and execution_mode == 'SUBMIT' and (len(groups) != 1 or len(groups[0]['rows']) != 1):
-        raise LoginError('이로움 첫 제출은 한 배송지 한 상품 행만 허용')
+        raise LoginError('이로움 제출은 프로세스당 한 배송지 한 상품 행만 허용')
     session = session_factory(vendor, submit_mode=True) if session_factory is QueueSession and execution_mode == 'SUBMIT' else session_factory(vendor)
     drafts = []
     stop_requested = False

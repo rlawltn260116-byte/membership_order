@@ -102,3 +102,21 @@ export function resolveBofeelPostcode(address, response) {
     : '시·도 별칭표와 주소 본번·부번이 일치하는 검색 결과 1건을 확인했습니다.',
     postcode: item.zoneCode, roadAddress: clean(item.roadAddress), detail: source.detail };
 }
+
+// 이로움 주문서 주소(12-29). 판정은 보필과 같은 엄격 규칙(resolveBofeelPostcode)을 그대로 쓴다.
+// 이로움의 다음 우편번호 창(공개 common.js의 win_zip)은 od_b_addr1에 "도로명 주소 (법정동, 건물명)"을 넣고
+// od_b_addr2(나머지 주소)를 비우며, od_b_addr2에는 required 속성이 없다. 그래서 od_b_addr1은 검색된 도로명 주소를 쓰되
+// 맨 앞 시·도 이름만 발주서 원문 표기로 둔다(광주·전남 통합 명칭처럼 검색 결과의 시·도 이름이 다를 수 있다).
+// 나머지 주소 맨 앞 괄호에서 od_b_addr1 괄호와 같은 동·건물명은 뺀다. 보필처럼 빈 나머지 주소를 "-"로 채우지 않는다.
+export function resolveEroumPostcode(address, response) {
+  const resolved = resolveBofeelPostcode(address, response);
+  if (resolved.decision !== 'USE') return resolved;
+  const source = splitAddress(address, 'road') || splitAddress(address, 'ground');
+  const road = splitAddress(resolved.roadAddress, 'road');
+  const tokens = resolved.roadAddress.split(' ');
+  if (!source || !road || tokens[0] !== road.province || region(tokens[0]) !== source.head[0] ||
+      JSON.stringify(road.head) !== JSON.stringify(source.head))
+    return hold('검색 결과의 시·도와 발주서의 시·도를 같은 지역으로 확인할 수 없습니다.');
+  const roadAddress = [source.province, ...tokens.slice(1)].join(' ');
+  return { ...resolved, roadAddress, detail: withoutRepeatedExtra(roadAddress, resolved.detail) };
+}

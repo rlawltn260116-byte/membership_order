@@ -72,7 +72,7 @@ test('결제·설치비·도서산간비 승인 증명과 첫 한 행 범위를 
     assert.equal(result.state,'HOLD');
   }
   for(const key of ['address','productName']){const value=job();value.rows[0][key]+='변경';assert(submissionProblem(value,env));}
-  const multi=job();multi.rows.push({...multi.rows[0],lineNo:2});sign(multi);assert.match(submissionProblem(multi,env),/한 상품 행/);
+  const multi=job();multi.rows.push({...multi.rows[0],lineNo:2});sign(multi);assert.match(submissionProblem(multi,env),/배송지마다 상품 한 행/);
 });
 
 test('이로움은 저장된 브라우저 세션이 있어도 HTTP만 사용하며 예전 제출 함수는 부작용 없이 차단한다',async()=>{

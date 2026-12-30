@@ -1,5 +1,8 @@
 export function sourceRowKey(vendor: string, row: unknown, job?: unknown): string;
 export const EROUM_OPTION_UNVERIFIED_REASON: string;
+export const EROUM_SCOPE_REASON: string;
+export const EROUM_NOT_SENT_REASON: string;
+export function vendorFor(value: unknown): "eroum" | "bofeel" | null;
 export function bofeelOnlyJob(job: { sourceSystem?: string; orderKind?: string; rows?: { sourceSystem?: string; orderKind?: string }[] } | null | undefined): boolean;
 export function eroumSubmissionJob(job: unknown, env?: NodeJS.ProcessEnv): boolean;
 export function eroumPreparationJob(job: unknown, env?: NodeJS.ProcessEnv): boolean;

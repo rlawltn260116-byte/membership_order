@@ -3,7 +3,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, CREDENTIAL_SECRETS } from "./b2b-http-cart.mjs";
-import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch, EROUM_OPTION_UNVERIFIED_REASON } from "./b2b-orders.mjs";
+import { planOrders, submitOnePrepared, submissionProblem, httpSubmitAllowed, vendorFor, splitDestination, mapProduct, withCatalogSearch, eroumScopeProblem, EROUM_OPTION_UNVERIFIED_REASON, EROUM_NOT_SENT_REASON } from "./b2b-orders.mjs";
 import { loadDiscovered, discoveredCatalogPath, searchEnabled, lookupBofeelProducts, applySearchResults } from "./b2b-catalog-search.mjs";
 import { eroumSearchEnabled, lookupEroumProducts, withEroumDiscoveredCatalog } from "./eroum-catalog-search.mjs";
 import { bofeelPostcodeKeyword } from "./bofeel-postcode.mjs";
@@ -101,8 +101,9 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
           prepared = { details: valid ? details.map(d => safeDetail(d)) : [],
             preparationReady: valid && details.every(d => d.status === 'READY') && event.cartVerified === true && event.preparationReady === true,
             submissionReady: valid && details.every((d) => d.status === "READY") && event.cartVerified === true &&
-              (vendor === 'eroum' ? (submitMode ? event.submissionReady === true : event.preparationReady === true) && groups.length === 1 &&
-                groups[0].rows.length === 1 && details.every(d => approvedAmount({ ...d, vendor: 'eroum' })) : event.submissionReady === true),
+              // 이로움: 준비는 여러 배송지를 한 프로세스에서, 제출은 배송지 하나씩 별도 프로세스로 한다. 어느 쪽이든 배송지마다 상품 한 행이다.
+              (vendor === 'eroum' ? (submitMode ? event.submissionReady === true && groups.length === 1 : event.preparationReady === true) &&
+                groups.length >= 1 && groups.every(g => g.rows.length === 1) && details.every(d => approvedAmount({ ...d, vendor: 'eroum' })) : event.submissionReady === true),
             sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: typeof event.reason === "string" ? event.reason : "HTTP 준비를 완료하지 못했습니다." };
           if (Array.isArray(event.sourceKeys)) prepared.sourceKeys = event.sourceKeys;
           handling = (async () => {
@@ -153,12 +154,18 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
   let preparedRows;
   // 우편번호 보완은 PREPARE에서만 한다. 결과는 작업 행에 저장되어 내용 승인에 묶인다.
   if (!isPartsOrder(job) && job.executionMode !== "SUBMIT" && env.ENABLE_B2B_HTTP_CART === "true" && !workbookProblem(job) && job.rows?.length <= 30) {
-    const keywordFor = row => vendorFor(row.sourceSystem || job.sourceSystem) === "bofeel" &&
-      !classifyOrderRow(row).partsOrder &&
-      !(centerOrderContext({ filename: row.sourceFile ?? job.filename, memo: row.memo }).centerOrder &&
-        !String(row.recipientName || analyzeDestination(row.destination, "bofeel", { filename: row.sourceFile ?? job.filename, memo: row.memo }).name)) &&
-      (!row.status || row.status === "READY") && !row.zipcode && row.postcodeSearchResponse === undefined
-      ? bofeelPostcodeKeyword(row.address || splitDestination(row.destination, "bofeel")?.address || "") : null;
+    // 이로움 행도 같은 보필몰 공개 검색(로그인 없음)을 쓴다(12-29). 이로움 준비 스위치가 꺼져 있으면 조회하지 않는다.
+    // 검색어는 시·도~건물번호(또는 지번)까지만이다. 이름·연락처·상세주소·비고는 보내지 않는다.
+    // 이전 조회가 실패해 근거가 null로 저장된 행은 PREPARE에서 다시 조회한다. 실제 응답이 저장된 행은 다시 조회하지 않는다.
+    const keywordFor = row => {
+      const vendor = vendorFor(row.sourceSystem || job.sourceSystem);
+      if (!(vendor === "bofeel" || (vendor === "eroum" && env.ENABLE_EROUM_HTTP_PREPARE === "true"))) return null;
+      return !classifyOrderRow(row).partsOrder &&
+        !(centerOrderContext({ filename: row.sourceFile ?? job.filename, memo: row.memo }).centerOrder &&
+          !String(row.recipientName || analyzeDestination(row.destination, vendor, { filename: row.sourceFile ?? job.filename, memo: row.memo }).name)) &&
+        (!row.status || row.status === "READY") && !row.zipcode && (row.postcodeSearchResponse === undefined || row.postcodeSearchResponse === null)
+        ? bofeelPostcodeKeyword(row.address || splitDestination(row.destination, vendor)?.address || "") : null;
+    };
     const keywords = [...new Set(job.rows.map(keywordFor).filter(Boolean))];
     if (keywords.length) {
       let responses = [];
@@ -198,7 +205,7 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
   for (const vendor of ["eroum", "bofeel"]) {
     const groups = plan.groups.filter((g) => g.vendor === vendor);
     if (!groups.length) continue;
-    if (vendor === 'eroum' && (job.rows.length !== 1 || plan.groups.length !== 1)) canSubmit = false;
+    if (vendor === 'eroum' && eroumScopeProblem(job, plan)) canSubmit = false;
     if (vendor !== "bofeel" && env.ENABLE_EROUM_HTTP_PREPARE !== 'true') {
       canSubmit = false;
       details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", reason: "이로움 HTTP 준비 기능이 꺼져 있습니다. 준비 설정을 확인하세요." }))));
@@ -207,9 +214,19 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
     // 전체 작업 승인은 유지하고, 제출 프로세스는 배송지마다 순서대로 끝낸다.
     const batches = job.executionMode === "SUBMIT" ? groups.map(group => [group]) : [groups];
     let stopped = false;
+    // 제출 전에 모든 묶음의 1단계 승인 금액(이로움은 월 마감 정산·설치비·도서산간비 0원 포함)을 먼저 확인한다.
+    // 하나라도 없으면 첫 묶음부터 로그인·전송하지 않는다(독립 검토 권고 12-29, 화면 approvalAmountProblem과 같은 순서).
+    if (job.executionMode === "SUBMIT" && groups.some(group => !groupApprovedAmount(job, group.rows.map(row => row.lineNo)))) {
+      details.push(...groups.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", submissionState: "HOLD",
+        orderGroup: plan.groups.indexOf(group) + 1, reason: APPROVED_AMOUNT_MISSING }))));
+      canSubmit = false;
+      continue;
+    }
     for (const batch of batches) {
     if (stopped) {
-      details.push(...batch.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", submissionState: "HOLD", reason: "앞 배송지 처리 중단으로 요청하지 않았습니다." }))));
+      // 이로움은 첫 실제 응답 형식이 미확인이므로 앞 묶음이 SUBMITTED가 아니면 나머지 묶음을 보내지 않는다.
+      details.push(...batch.flatMap(group => group.rows.map(row => ({ lineNo: row.lineNo, status: "HOLD", submissionState: "HOLD",
+        orderGroup: plan.groups.indexOf(group) + 1, reason: vendor === 'eroum' ? EROUM_NOT_SENT_REASON : "앞 배송지 처리 중단으로 요청하지 않았습니다." }))));
       continue;
     }
     const groupIndex = plan.groups.indexOf(batch[0]);
@@ -244,6 +261,7 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
       if (vendor === 'eroum' && !approvedAmount(detail)) canSubmit = false;
     }
     stopped = job.executionMode === "SUBMIT" && result.submission?.state !== "SUBMITTED";
+    if (stopped) canSubmit = false;
     canSubmit = canSubmit && result.submissionReady === true && env.ENABLE_B2B_HTTP_SUBMIT === "true" && httpSubmitAllowed(vendor, env);
     }
   }
