@@ -16,17 +16,17 @@ from http_login_draft import LoginError, check_stop_signal
 ENDPOINTS = {'eroum': 'https://eroumcare.com/shop/orderformupdate.php',
              'bofeel': 'https://bofeelmall.com/order/order_ps.php'}
 
-# 저장된 주문 폼에서 확인한 필드 이름만 사용한다. 새로운 필드는 자동으로 허용하지 않는다.
-EROUM_FIELDS = set('''remote_area_fee_seen checkUnload cp_id[] dc_id form_mb_id mb_order_approve od_addr1 od_addr2 od_addr3
-od_addr_jibeon od_b_addr1 od_b_addr2 od_b_addr_jibeon od_b_hp od_b_name od_b_tel od_b_zip
-od_cp_id od_cp_price od_delivery_type od_email od_hp od_installation_cost od_memo od_name
-od_price od_send_cost od_send_cost2 od_settle_case od_tel od_zip org_od_price ot_location_addr1
-ot_location_addr2 ot_location_jibeon ot_location_zip ot_typereceipt pen_id pen_nm pen_type
-sc_cp_id typereceipt_bname typereceipt_bnum typereceipt_boss_name typereceipt_btel typereceipt_bupjong
-typereceipt_buptae typereceipt_email typereceipt_manager_name it_id[] it_price[] it_buy_min_qty[]
-it_buy_max_qty[] it_buy_inc_qty[] it_sc_type[] it_sc_qty[] it_sc_minimum[] it_sc_price[] it_even_odd[]
-it_even_odd_price[] io_type[] io_price[] ca_id[] ca_id2[] ca_id3[] ca_id_delivery[] cp_price[]
-stock_status[] io_id[] prodMemo[] ct_qty[] ct_price[]'''.split())
+# 12-30 새 간편 주문서의 일반주문 전송 필드(일반주문 초기화로 pen_id·pen_nm은 빠진다). 이름 집합이 정확히 같아야 한다.
+EROUM_ROW_FIELDS = ('it_id[] it_price[] it_buy_min_qty[] it_buy_max_qty[] it_buy_inc_qty[] it_sc_type[] it_sc_qty[] '
+                    'it_sc_minimum[] it_sc_price[] it_even_odd[] it_even_odd_price[] io_type[] io_price[] ca_id[] ca_id2[] '
+                    'ca_id3[] ca_id_delivery[] cp_price[] stock_status[] ct_price[] io_id[] prodMemo[] ct_qty[]').split()
+EROUM_SINGLE_FIELDS = set('''checkUnload dc_id org_od_price od_price od_settle_case remote_area_fee_seen od_send_cost
+od_installation_cost mb_order_approve form_mb_id cp_id[] od_cp_id od_cp_price sc_cp_id od_b_addr_jibeon od_delivery_type
+pen_type od_b_name od_b_tel od_b_hp od_b_zip od_b_addr1 od_b_addr2 od_memo od_name od_tel od_hp od_zip od_addr1 od_addr2
+od_addr3 od_addr_jibeon od_email ot_typereceipt typereceipt_bname typereceipt_boss_name typereceipt_bnum typereceipt_btel
+ot_location_zip ot_location_jibeon ot_location_addr1 ot_location_addr2 typereceipt_buptae typereceipt_bupjong
+typereceipt_email typereceipt_manager_name'''.split())
+EROUM_FIELDS = EROUM_SINGLE_FIELDS | set(EROUM_ROW_FIELDS)
 BOFEEL_FIELDS = set('''bankAccount bankSender cartAddGoodsCnt cartGoodsCnt cartSno[] chooseCouponMemberUseType
 chooseMileageCoupon couponApplyOrderNo csrfToken deliveryAreaCharge deliveryFree deliveryInsuranceFee
 deliveryVisit orderAddress orderAddressSub orderCellPhone orderCellPhonePrefix orderCellPhonePrefixCode
@@ -133,23 +133,32 @@ def validate_request(vendor, url, method, fields, expected_fields, *, totals_ver
         if not isinstance(value, str):
             raise LoginError('제출 필드 형식 불일치')
     counts = {k: len(values(fields, k)) for k, _ in fields}
-    # 배열 이외 중복 필드를 막는다. 이로움 it_price[] 두 개는 학습한 렌더 결과다.
     if any(count > 1 and not k.endswith('[]') for k, count in counts.items()):
         raise LoginError('단일 필드 중복')
     if vendor == 'eroum':
-        if len(values(fields, 'it_id[]')) != 1 or len(values(fields, 'io_id[]')) != 1 or len(values(fields, 'ct_qty[]')) != 1:
+        rows = counts.get('it_id[]', 0)
+        if (set(counts) != EROUM_FIELDS or any(counts[k] != 1 for k in EROUM_SINGLE_FIELDS) or
+                not 1 <= rows <= 30 or any(counts[k] != rows for k in EROUM_ROW_FIELDS)):
+            raise LoginError('이로움 전송 필드 집합·개수 불일치')
+        names = [k for k, _ in fields]
+        start = names.index('it_id[]')
+        if names[start:start + len(EROUM_ROW_FIELDS) * rows] != EROUM_ROW_FIELDS * rows:
+            raise LoginError('이로움 상품 줄 필드 순서 불일치')
+        if submission and rows != 1:
             raise LoginError('최종 제출은 한 상품 행만 허용')
         if one(fields, 'od_settle_case') != '월 마감 정산' or one(fields, 'pen_type') != '0':
             raise LoginError('결제·일반주문 분기 미확인')
+        if one(fields, 'mb_order_approve') != '1':
+            raise LoginError('이로움 주문 가능 상태 미확인')
+        if any(len(v) > 40 or '\r' in v or '\n' in v for v in values(fields, 'prodMemo[]')):
+            raise LoginError('상품 요청사항 길이·줄바꿈 확인 필요')
         if submission:
             for key, value in {'remote_area_fee_seen': '0', 'checkUnload': '0', 'dc_id': '',
                                'od_installation_cost': '0', 'stock_status[]': 'normal',
                                'od_delivery_type': 'delivery1', 'od_b_addr_jibeon': ''}.items():
                 if values(fields, key) != [value]:
                     raise LoginError('이로움 첫 제출 범위·결제·신규 배송지 미확인')
-            if len(values(fields, 'mb_order_approve')) != 1 or not one(fields, 'mb_order_approve').strip() or one(fields, 'mb_order_approve').strip() == '0':
-                raise LoginError('이로움 주문 가능 상태 미확인')
-            if values(fields, 'od_send_cost2') not in ([], [''], ['0']) or values(fields, 'od_temp_point'):
+            if values(fields, 'od_temp_point'):
                 raise LoginError('추가 배송비·포인트 미확인')
             for key in ('cp_id[]', 'od_cp_id', 'sc_cp_id', 'cp_price[]', 'od_cp_price'):
                 if any(v not in ('', '0') for v in values(fields, key)):
@@ -275,7 +284,7 @@ def eroum_candidate(target):
 def submit_eroum(session, draft, before, transport=None):
     """선행 AJAX도 제출 시도다. 이후 모든 실패는 UNKNOWN이며 정리·재전송하지 않는다."""
     from eroum_order_detail import confirm_detail, history_detail_path
-    from http_cart import replace
+    from http_cart import set_one
     send = transport or session.opener.open
     headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                'Origin': session.origin, 'Referer': session.origin + '/shop/simple_order.php'}
@@ -299,7 +308,8 @@ def submit_eroum(session, draft, before, transport=None):
             if isinstance(data, dict) and (data.get('status') is False or data.get('error') or
                     isinstance(data.get('data'), dict) and data['data'].get('remote_area_requote')):
                 return {'state': 'UNKNOWN', 'diag': 'PRECHECK_ERROR'}
-        with post('/shop/orderformupdate.php', replace(draft.fields, 'checkUnload', '1')) as response:
+        # form_submit 성공 뒤 브라우저는 #checkUnload만 1로 바꾸고 같은 폼을 네이티브 제출한다(순서·나머지 값 그대로).
+        with post('/shop/orderformupdate.php', set_one(draft.fields, 'checkUnload', '1')) as response:
             if response.code in (302, 303):
                 number = eroum_candidate(response.headers.get('Location', ''))
             elif response.code == 200:

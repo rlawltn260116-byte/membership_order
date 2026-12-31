@@ -8,6 +8,9 @@ from http_cart import CartRow, OrderDraft, values
 from http_login_draft import LoginError
 from http_submission import ENDPOINTS, bofeel_end_redirect, parse_order_numbers, submit_prepared, validate_request
 from http_amounts import mark_verified
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent / 'test_helpers'))
 
 ENV = {'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'bofeel'}
 OLD = '20261110000001'
@@ -35,13 +38,12 @@ def submission_transport(text, *, end=None, after=None):
 
 def draft(vendor):
     if vendor == 'eroum':
-        fields = [('it_id[]', 'PRO2022102700012'), ('io_id[]', ''), ('ct_qty[]', '1'),
-                  ('od_settle_case', '월 마감 정산'), ('pen_type', '0')]
-        fields += [(k, '모의값') for k in ('od_b_name', 'od_b_tel', 'od_b_hp', 'od_b_zip', 'od_b_addr1')]
+        from eroum_screen import ready_fields
+        fields = ready_fields()
     else:
         fields = [('cartSno[]', 'mock-row'), ('shipping', 'shippingNew'), ('settleKind', 'gb'), ('bankAccount', 'mock-bank'), ('bankSender', '모의 입금자')]
         fields += [(k, '모의값') for k in ('receiverName', 'receiverPhone', 'receiverCellPhone', 'receiverZonecode', 'receiverAddress')]
-    value = OrderDraft(fields, {'submission_ready': True})
+    value = OrderDraft(fields, {'submission_ready': True, 'remote_quote_verified': vendor == 'eroum'})
     value.expected_fields = list(fields)
     mark_verified(vendor, value)
     return value

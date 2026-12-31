@@ -6,6 +6,9 @@ from unittest.mock import Mock, patch
 from http_cart import CartRow, CartSnapshot, OrderDraft, values
 from http_login_draft import LoginError, StopSignalError
 from http_queue import QueueSession, cleanup_bofeel, prepare_eroum_group, prepare_bofeel_group, run, workbook_problem
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent / 'test_helpers'))
 
 
 def row(vendor='eroum', line=1, quantity=1, memo=''):
@@ -31,18 +34,20 @@ def group(vendor='eroum', rows=None):
 
 
 def product():
-    result = {k: '0' for k in ('it_sc_type', 'it_sc_qty', 'it_sc_minimum', 'it_sc_price', 'it_even_odd', 'it_even_odd_price')}
-    result.update(it_id='PRO2022102700012', it_price='10', it_buy_min_qty='1', it_buy_max_qty='0',
-                  it_buy_inc_qty='1', options=[], stock_status='normal')
-    return result
+    from eroum_screen import product as synthetic
+    return synthetic()
 
 
 def eroum_source():
-    keys = list(product()) + ['io_type', 'io_price', 'ca_id', 'ca_id2', 'ca_id3', 'ca_id_delivery', 'cp_price', 'io_id', 'ct_qty', 'ct_price', 'prodMemo']
-    source = '<script>function select_item(obj, io_id, ct_qty) {' + ','.join(k+'[]' for k in keys) + '}</script>'
-    source += '<form id="simple_order" action="orderformupdate.php"><span class="ad_sel_addr" data-value="new">신규 배송지</span>'
-    source += ''.join('<input name="'+k+'" value="default">' for k in ('od_b_name', 'od_b_tel', 'od_b_hp', 'od_b_zip', 'od_b_addr1', 'od_b_addr2', 'od_memo', 'od_b_addr_jibeon'))
-    return source + '<input name="od_settle_case" value="월 마감 정산"></form>로그아웃'
+    # 12-30 새 간편 주문서를 본뜬 합성 화면(제출·계산 함수 원문은 없다. 원문 검사는 따로 막거나 로컬 저장본으로 본다).
+    from eroum_screen import order_page
+    return order_page()
+
+
+
+def eroum_cart():
+    from eroum_screen import cart_page
+    return cart_page()
 
 
 class FakeBofeel:
@@ -196,24 +201,59 @@ class QueueTests(unittest.TestCase):
         rows[1]['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색')
         option = dict(io_id='회색', io_type='0', io_use='1', io_price='0', io_sold_out='0', io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0')
         objects = {'PRO2022102700012': product(), 'PRO2022042900001': dict(product(), it_id='PRO2022042900001', options=[option])}
-        draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=rows), eroum_source(), objects)
+        with patch('http_queue.verify_eroum'):
+            draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=rows), eroum_source(), objects)
         self.assertEqual(values(draft.fields, 'ct_qty[]'), ['2', '3'])
-        self.assertEqual(values(draft.fields, 'ct_price[]'), ['10', '10'])
+        self.assertEqual(values(draft.fields, 'it_price[]'), ['10000', '10000'])
+        self.assertEqual(values(draft.fields, 'io_id[]'), ['', '회색'])
         self.assertEqual(values(draft.fields, 'prodMemo[]'), ['문 앞', '직접 전달'])
         self.assertEqual(values(draft.fields, 'od_memo'), [''])
         self.assertEqual(values(draft.fields, 'od_b_addr_jibeon'), [''])
+        self.assertEqual(values(draft.fields, 'pen_id') + values(draft.fields, 'pen_nm'), [])
         self.assertFalse(draft.report['submission_ready'])
-        self.assertNotIn('SO', str(values(draft.fields, 'od_memo')))
+        self.assertEqual(set(draft.eroum_objects), {'PRO2022102700012', 'PRO2022042900001'})
 
     def test_unknown_mapping_stock_action_and_missing_mode_are_rejected(self):
+        from http_login_draft import ScreenChangedError
         session = Mock(origin='https://eroumcare.com')
-        for source, obj in [(eroum_source().replace('orderformupdate.php', 'https://other.invalid/orderformupdate.php'), product()),
-            (eroum_source().replace('data-value="new"', 'data-value="recent"'), product()),
-            (eroum_source(), dict(product(), stock_status='unknown')),
-            (eroum_source(), dict(product(), stock_status='soldout')),
-            (eroum_source(), dict(product(), it_buy_max_qty='1'))]:
-            with self.assertRaises(LoginError):
+        for source, obj, kind in [(eroum_source().replace('orderformupdate.php', 'https://other.invalid/orderformupdate.php'), product(), ScreenChangedError),
+            (eroum_source().replace('id="ofNewAddress"', 'id="ofRecentAddress"'), product(), ScreenChangedError),
+            (eroum_source().replace('onsubmit="return false;"', 'onsubmit="return form_submit(this);"'), product(), ScreenChangedError),
+            (eroum_source(), dict(product(), stock_status='unknown'), LoginError),
+            (eroum_source(), dict(product(), stock_status='soldout'), LoginError),
+            (eroum_source(), dict(product(), it_buy_max_qty='1'), LoginError)]:
+            with self.subTest(kind=kind.__name__), patch('http_queue.verify_eroum') as verify, self.assertRaises(kind):
                 prepare_eroum_group(session, group(rows=[row(quantity=2)]), source, {'PRO2022102700012': obj})
+            verify.assert_not_called()
+
+    def test_changed_order_screen_reports_screen_reason_for_every_row(self):
+        session = Mock(origin='https://eroumcare.com', created_row=None)
+        session.cart_html = eroum_cart()
+        session.read_preparation.return_value = eroum_source()
+        out = io.StringIO()
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
+        with patch('sys.stdout', new=out):
+            run('eroum', [group(), group(rows=[row(line=2)])], env, session_factory=lambda vendor: session)
+        result = json.loads(out.getvalue())
+        self.assertEqual(len(result['details']), 2)
+        for detail in result['details']:
+            self.assertEqual(detail['status'], 'HOLD')
+            self.assertIn('SCREEN_CHANGED', detail['reason'])
+            self.assertIn('이로움 화면이 바뀌어 확인이 필요합니다', detail['reason'])
+            self.assertNotIn('장바구니 확인', detail['reason'])
+        session.catalog_object.assert_not_called()
+
+    def test_changed_cart_screen_reports_screen_reason(self):
+        session = Mock(origin='https://eroumcare.com', created_row=None)
+        session.cart_html = '<form name="frmcartlist">장바구니가 비어 있습니다.</form>'
+        out = io.StringIO()
+        env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
+        with patch('sys.stdout', new=out):
+            run('eroum', [group()], env, session_factory=lambda vendor: session)
+        result = json.loads(out.getvalue())
+        self.assertIn('[INITIAL_CART:SCREEN_CHANGED]', result['reason'])
+        self.assertIn('이로움 화면이 바뀌어 확인이 필요합니다', result['details'][0]['reason'])
+        session.read_preparation.assert_not_called()
 
     def test_bofeel_same_product_aggregates_and_cleans_own_cart_then_empty(self):
         session = FakeBofeel()
@@ -236,7 +276,7 @@ class QueueTests(unittest.TestCase):
 
     def test_run_logs_in_once_for_multiple_groups_and_never_outputs_customer_fields(self):
         session = Mock()
-        session.cart_html = '<form name="frmcartlist">장바구니가 비어 있습니다.</form>'
+        session.cart_html = eroum_cart()
         session.origin = 'https://eroumcare.com'
         session.created_row = None
         session.read_preparation.return_value = eroum_source()
@@ -245,7 +285,7 @@ class QueueTests(unittest.TestCase):
         out = io.StringIO()
         def verified(session, draft, *args):
             draft.report['submission_ready'] = True
-        with patch('sys.stdout', new=out), patch('http_queue.verify_eroum', side_effect=verified):
+        with patch('sys.stdout', new=out), patch('http_queue.verify_eroum', side_effect=verified), patch('eroum_order_form.validate_source'):
             run('eroum', [group(), group(rows=[row(line=2)])], {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock-user', 'EROUM_LOGIN_PASSWORD': 'mock-password'}, session_factory=lambda vendor: session)
         session.login.assert_called_once()
         session.catalog_object.assert_called_once()
@@ -256,16 +296,17 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(result['submissionReady'])
         self.assertNotIn('mock-password', out.getvalue())
         self.assertNotIn('시험로 1', out.getvalue())
+        self.assertNotIn('합성 수령인', out.getvalue())
 
     def test_prepare_mode_never_waits_for_submit_command_even_if_flag_is_set(self):
         session = Mock(origin='https://eroumcare.com', created_row=None)
-        session.cart_html = '<form name="frmcartlist">장바구니가 비어 있습니다.</form>'
+        session.cart_html = eroum_cart()
         session.read_preparation.return_value = eroum_source()
         session.catalog_object.return_value = product()
         value = OrderDraft([], {'submission_ready': True})
         value.expected_fields = []
         env = {'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'ENABLE_B2B_HTTP_SUBMIT': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
-        with patch('http_queue.prepare_eroum_group', return_value=value), patch('sys.stdout', new=io.StringIO()), patch('sys.stdin') as stdin:
+        with patch('http_queue.prepare_eroum_group', return_value=value), patch('eroum_order_form.validate_source'), patch('sys.stdout', new=io.StringIO()), patch('sys.stdin') as stdin:
             run('eroum', [group()], env, session_factory=lambda vendor: session, execution_mode='PREPARE')
         stdin.readline.assert_not_called()
 

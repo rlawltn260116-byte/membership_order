@@ -90,3 +90,51 @@ Claude `claude-opus-5-5` / high의 독립 검토는 승인이다. 권고된 폼 
 ### 독립 검토
 
 Codex `gpt-6.1-sol` / high의 읽기 전용 독립 검토는 `passed: true`, 차단 결함 0건이다. dee9441의 `remote_script_path` 개수 조건과 `history_detail_path` 같은 링크 반복 허용도 우회·오탐 없음으로 확인했다. 낮은 권고(제출 전 전체 묶음 승인 금액 사전 검사)는 반영했다.
+
+## 12-30 새 화면 대응 (2026-12-30)
+
+이로움이 12-29 저녁~12-30 사이에 장바구니·간편 주문서(`simple_order.php`)·주문 상세(`orderinquiryview.php`) 화면을 바꿔 모든 금액 확인이 HOLD였다. 새 화면에서 브라우저가 하는 일을 끝까지 추적해 준비·제출·확인 코드를 다시 만들었다. 예전 화면용 판정·초안·장바구니 변경 경로는 근거가 없어져 지웠고, 남은 호출은 요청 없이 화면 변경으로 멈춘다. 지켜야 할 규칙(사람이 확정한 작업만, 묶음당 제출 한 번, 선행 AJAX부터 제출 시도 잠금, 불명확하면 UNKNOWN·재전송 금지, 한 묶음이라도 SUBMITTED가 아니면 나머지 중지, 신규 주소만, 메모는 비고만, 설치비·도서산간비 0원, 월 마감 정산)은 그대로다.
+
+### 화면 사유
+
+학습한 화면 구조·원문과 다르면 `ScreenChangedError`로 멈추고 화면 사유를 `HTTP 준비 중단 [단계:SCREEN_CHANGED] (고정 문구). 이로움 화면이 바뀌어 확인이 필요합니다. 자동으로 주문하지 않았습니다.`로 보인다. 같은 실행의 뒤 묶음도 "앞 묶음에서 이로움 화면이 바뀌어 확인이 필요합니다"로 보인다. 다른 사람이 담은 상품 등 장바구니가 실제로 비어 있지 않을 때만 예전처럼 "장바구니 확인이 필요합니다"다.
+
+### 빈 장바구니
+
+`div.sd_cart.is_empty`, `div.sd_cart_empty`의 안내 문구 하나("장바구니에 담긴 상품이 없습니다."), 빈 `ul.sd_cart_list`, `#sdCount` `(0/0)`, 폼 `frmcartlist`의 입력 4개(`only_recipient`·`url`·`records=0`·`act`)와 빈 `#sdCartFields`가 **모두** 맞을 때만 비었다고 본다. 상품 줄(`data-ct-id`·목록 자식·개수)이 보이면 비어 있지 않음(변경 없이 중단), 빈 표시가 일부만 맞거나 모르는 구조면 화면 변경이다. 이로움 장바구니는 바꾸지 않는다(`cartupdate`·`itemcart` 경로는 요청 전에 막는다).
+
+### 주문서와 제출 경로
+
+- 폼: `id=simple_order`, `name=forderform`, `method=post`, `action=orderformupdate.php`, `onsubmit="return false;"`.
+- [주문하기](`#ofSubmit`) → 옵션·휴대폰·입력 제약(`.count_num` 제외)·주문 가능(`mb_order_approve`)·수량 한도·도서산간 견적 준비 검사 → 확인 창 `#ofConfirmModal .confirm` → `form_submit`(잠금, 품절 줄 비활성화, `chkOrderMatchEform`, `ajax.simple_order.php`에 직렬화를 동기 POST, 성공이면 `#checkUnload`=1) → `HTMLFormElement.prototype.submit.call(form)`로 `orderformupdate.php`에 네이티브 제출. 우리 전송기는 같은 순서·같은 본문으로 두 요청을 한 번씩 보내며 두 번째는 `checkUnload`만 1로 바꾼다.
+- 화면을 열면 `sd_set_mode('normal')` → `update_pen_type()`이 `pen_id`·`pen_nm`을 비활성화하므로 일반주문 전송에는 두 칸이 없다.
+- 신규 배송지 표지는 `button#ofNewAddress`("신규 배송지")다. 받는 분 칸 6개와 비고만 바꾸고 회원 기본 지번(`od_b_addr_jibeon`)은 비운다. 그 밖의 기본값은 원문 그대로 보낸다(제출 직전 같은 원문·같은 상품 객체로 다시 만든 필드와 대조).
+- 상품 줄은 `select_item`이 `ul#so_item_list` 안에 만든다. 순서는 숨은 칸 20개(`it_id[]`…`ct_price[]`) → `io_id[]` → `prodMemo[]`(최대 40자) → `ct_qty[]`이고 값이 없으면 빈 문자열이다(예전의 `undefined`·중복 `it_price[]`는 없다). 정상 재고(`stock_status=normal`)·증가 수량 1·수량 1~999·최소·최대 구매 수량만 자동 처리한다.
+- 전송 필드는 이름 집합이 정확히 같아야 한다(단일 칸은 각 1개, 상품 줄 칸은 줄 수만큼, 줄 순서 고정). `od_send_cost2`·`pen_id`·`pen_nm`은 허용하지 않는다.
+- 소스 고정: 제출·초기화·상품 줄·수량·합계 함수 19개, 주문하기·배송정보 처리기, 줄 템플릿의 정규화 해시와 진입점 토큰 개수, 같은 사이트 스크립트 22개 목록이 12-30 원문과 같아야 한다. 추가 submit 처리기·함수 재할당·`requestSubmit`도 화면 변경이다. 준비와 제출 직전 두 번 검사한다.
+- 필요 없는 요청: `ajax.sd_order_items.php`·`ajax.sd_order_address.php`·`ajax.sd_order_recipient.php`(화면 보조), `orderaddressupdate.php`·`my_recipient` 계열(배송지·수급자 저장)은 보내지 않으며 세션 허용 목록에도 없다. `ordersendcost_new.php`도 새 화면에서 쓰지 않아 뺐다.
+
+### 금액과 할인
+
+- `calculate_order_price`·도서산간 인라인·`sd_rows`·`sd_vip_refresh` 원문을 해시 확인 뒤 네트워크 없는 VM에서 그대로 실행하고, 합계 표시(`sd_render_summary`, 해시 고정)는 같은 식으로 기록한다. Python은 묶음할인 규칙을 따로 계산해(`line_amount`) 두 결과가 모두 같아야 한다. 원문이 바뀌면 렌더러는 종료 코드 2로 끝나 화면 변경으로 보인다.
+- 묶음할인: 같은 상품의 수량 합으로 단계를 고르고(회원 등급 4는 첫 우수 단가가 있을 때만 우수 단가), 줄 금액은 min((단계가+옵션가)×수량, 판매가×수량)이다. 줄 금액(`ct_price[]`)·`od_price`·배송비 조회(`it_line_price`)에 반영되므로 승인 결제금액도 할인 뒤 금액이다. READY 사유에 묶음할인 금액과 할인 전 상품금액을 같이 보인다.
+- 조회 4개: 배송비(`ajax.od_send_cost.php`), 설치비(`ajax.installation_cost.php`), 도서산간(`ajax.remote_area_quote.php`), 우대할인(`ajax.sales_discount.php`, `lines[rN][it_id|qty|amount|bulk|orderable|selected]`). 우대할인 응답은 `result=success`, 줄 키 `r0..`, 정수 `vip`, 합계 일치일 때만 쓴다.
+- 우대할인은 화면 표시만 하고 저장 금액은 그대로이며 청구는 거래명세가 계산한다(원문 주석). 화면 결제금액(`#ofPay`=총액−우대할인)과 저장 금액이 달라지므로 **우대할인이 0원이 아니거나 조회에 실패하면 HOLD**한다. 설치비·도서산간비가 0원이 아니면 금액을 보인 뒤 HOLD한다.
+
+### 주문 상세 확인
+
+새 골격: `div.sd_od_head > div.no`의 "주문번호"·16자리 번호, `article.sd_od_card` 하나와 `div.sd_od_item` 하나(`data-od-id`가 번호와 같음), `p.name`(글자만), `p.spec`(`옵션명:옵션값 · 수량 N개` 또는 `수량 N개`, 가운데 점 U+00B7), `dl.amounts`(단가·공급가액·부가세·총금액), `dl.pay_info` 첫 줄 결제방식. 상품 ID 링크가 없어 상품명(준비 때 `it_name`)·옵션값(`io_id`)·수량·총금액(`ct_price[]`)·단가×수량·공급가액+부가세로 대조한다. 옵션 유무가 기대와 다르거나, 여러 단계 옵션(`\x1e`)이거나, 하나라도 맞지 않으면 UNKNOWN이다. 예전의 "옵션 미표시 확인 못함" 성공 분기는 없어졌다.
+
+### 실사이트 확인 (읽기 전용 로그인 2회)
+
+1회차(요청 12건): 빈 장바구니 표시, 주문서 함수·인라인 스크립트가 저장본과 같음, GET·POST 상품 객체 동일, 우대할인 응답 형태, 주문내역 15건 링크 인식, 상세 형식을 확인했다. 2회차(요청 25건): 공공기관 주소 3곳으로 SPORTY 오렌지·Handy·DA-006 회색을 묶음별로 준비해 3건 모두 금액 확인 READY, 제출 전 검사(계약·필드 집합·승인 금액 대조) 통과, 처음·마지막 빈 장바구니, 최근 주문 상세 3건(옵션 표기 1건 포함) 인식·월 마감 정산·금액 일치를 확인했다. 두 제출 경로는 도구와 세션 양쪽에서 막았고 정지 신호는 없었다. 상품 검색(`eroum_catalog_search.py`)은 같은 POST 검색 요청이 정상 객체를 돌려줘 응답 구조가 그대로임을 확인했다(연결표에 이미 있는 품명은 규칙상 검색 전에 보류).
+
+### 시험
+
+합성 화면(`worker/order-runner/test_helpers/eroum_screen.py`, 실제 회원사·수취인 값 없음)으로 빈 장바구니 정상·경계, 주문서 구조·신규 배송지·상품 줄·묶음할인·우대할인·설치비·도서산간 HOLD, 렌더러 변조·조회 불일치, 필드 집합·순서, 제출 순서·UNKNOWN 닫힘, 새 상세 골격을 시험한다. 업체 화면 원문은 공개 저장소에 두지 않으므로 원문 해시·VM 계산 시험은 로컬 저장본(`.orca-routing/eroum-1230/` 또는 `EROUM_SAVED_SCREEN_DIR`)이 있을 때만 돈다.
+
+### 독립 검토
+
+Codex `gpt-6.1-sol` / high의 읽기 전용 독립 검토는 `passed: true`, 차단 결함 0건이다(제출 흐름·pen 칸 제외 근거·상품 줄·신규 배송지·묶음할인·우대할인 HOLD·허용 경로·빈 장바구니·상세 UNKNOWN·화면 사유·공개 파일 민감값 확인). 낮은 잔여 사항 두 가지를 반영했다.
+- 입력 `type`·`pattern`·`minlength` 변경을 감지하지 못하던 한계: 학습한 입력 종류(text·hidden·radio·checkbox)와 pattern(`od_b_zip`의 5자리) 밖이면 화면 변경으로 멈추고, pattern·minlength는 값에 그대로 적용한다.
+- 삭제한 예전 시험의 안전 속성을 새 시험에 다시 넣었다: 견적 모듈 주소·개수·질의 전체 행렬, 묶음마다 주문내역을 새로 읽고 앞 묶음 번호를 새 주문으로 보지 않는 회귀, 제출 실행은 한 묶음 한 행만 허용.

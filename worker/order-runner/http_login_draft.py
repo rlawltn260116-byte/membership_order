@@ -42,6 +42,11 @@ class LoginTransportError(LoginError):
     kind = 'transport_failed'
 
 
+class ScreenChangedError(LoginError):
+    """학습한 업체 화면 구조·소스와 달라 자동 처리할 수 없다. 장바구니 문제와 구분해 화면 사유에 알린다."""
+    kind = 'screen_changed'
+
+
 class StopSignalError(LoginError):
     """추가 요청 없이 즉시 멈춰야 하는 사이트 신호."""
     kind = 'stop_signal'

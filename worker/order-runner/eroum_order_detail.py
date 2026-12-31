@@ -1,4 +1,4 @@
-"""12-29 관찰 골격의 주문 상세와 주문내역 링크만 대조한다. 원문·uid는 저장하지 않는다."""
+"""12-30 새 주문 상세 골격과 주문내역 링크만 대조한다. 원문·uid는 저장하지 않는다."""
 import re
 import urllib.parse
 from http_cart import Document, Element, normal, one
@@ -35,71 +35,95 @@ def children(node, tag=None, cls=None):
             (tag is None or n.tag == tag) and (cls is None or n.has_class(cls))]
 
 
+def by_class(root, tag, cls):
+    return [n for n in root.all(tag) if n.has_class(cls)]
+
+
+# 12-30 새 상세 화면의 수량 표기. '옵션명:옵션값 · 수량 N개' 또는 '수량 N개'(가운데 점은 U+00B7).
+SPEC_PATTERN = r'(?:([^:\u00b7]+):([^\u00b7]+) \u00b7 )?수량 ([1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)개'
+AMOUNT_LABELS = ('단가', '공급가액', '부가세', '총금액')
+
+
+def won(text):
+    match = re.fullmatch(r'((?:[1-9]\d{0,2}(?:,\d{3})+)|\d+)원', text)
+    return int(match[1].replace(',', '')) if match else None
+
+
 def detail_snapshot(source):
+    """12-30 새 주문 상세 골격. 한 주문·한 상품 카드·한 상품 줄일 때만 값을 돌려준다. 구조가 다르면 None."""
     doc = Document(source)
-    pairs = {}
-    for info in (n for n in doc.root.all('div') if n.has_class('all-info')):
-        for li in info.all('li'):
-            for div in children(li, 'div'):
-                labels, spans = children(div, 'b'), children(div, 'span')
-                if len(labels) != 1 or labels[0].text() not in ('주문번호', '결제방식'):
-                    continue
-                label = labels[0].text()
-                if label in pairs or len(spans) != 1:
-                    return None
-                pairs[label] = spans[0].text()
-    if not re.fullmatch(r'\d{16}', pairs.get('주문번호', '')) or not pairs.get('결제방식'):
+    heads = by_class(doc.root, 'div', 'sd_od_head')
+    if len(heads) != 1:
         return None
-    tables = [n for n in doc.root.all('div') if n.has_class('table-list2')]
-    if len(tables) != 1:
+    nos = children(heads[0], 'div', 'no')
+    if len(nos) != 1:
         return None
-    heads, lists = children(tables[0], 'ul', 'head'), children(tables[0], 'div', 'list')
-    if len(heads) != 1 or len(lists) != 1:
+    labels, numbers = children(nos[0], 'span'), children(nos[0], 'strong')
+    if not labels or labels[0].text() != '주문번호' or len(numbers) != 1 or not re.fullmatch(r'\d{16}', numbers[0].text()):
         return None
-    pro, num = children(heads[0], 'li', 'pro'), children(heads[0], 'li', 'num')
-    if len(pro) != 1 or pro[0].text() != '상품(옵션)' or len(num) != 1 or num[0].text() != '수량':
+    number = numbers[0].text()
+    cards, items = by_class(doc.root, 'article', 'sd_od_card'), by_class(doc.root, 'div', 'sd_od_item')
+    if len(cards) != 1 or len(items) != 1 or items[0] not in list(cards[0].all('div')):
         return None
-    rows = children(lists[0], 'ul', 'cb')
-    if len(rows) != 1:
+    item = items[0]
+    if item.attrs.get('data-od-id') != number:
         return None
-    pro, num = children(rows[0], 'li', 'pro'), children(rows[0], 'li', 'num')
-    if len(pro) != 1 or len(num) != 1:
+    amounts = children(cards[0], 'dl', 'amounts')
+    if len(amounts) != 1:
         return None
-    names = [n for n in pro[0].all('div') if n.has_class('name')]
-    if len(names) != 1:
+    pairs = []
+    for row in children(amounts[0], 'div'):
+        dt, dd = children(row, 'dt'), children(row, 'dd')
+        if len(dt) != 1 or len(dd) != 1:
+            return None
+        pairs.append((dt[0].text(), won(dd[0].text())))
+    if [k for k, _ in pairs] != list(AMOUNT_LABELS) or any(v is None for _, v in pairs):
         return None
-    anchors = children(names[0], 'a')
-    if len(anchors) != 1:
+    money = dict(pairs)
+    infos = children(item, 'div', 'info')
+    if len(infos) != 1:
         return None
-    anchor = anchors[0]
-    url = urllib.parse.urlsplit(urllib.parse.urljoin('https://eroumcare.com/shop/', anchor.attrs.get('href', '')))
-    query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
-    if (url.scheme != 'https' or url.netloc != 'eroumcare.com' or url.path != '/shop/item.php' or url.fragment or
-            not set(query) <= {'it_id', 'ca_id'} or len(query.get('it_id', [])) != 1 or
-            not query['it_id'][0] or any(len(v) != 1 for v in query.values())):
+    names, specs = children(infos[0], 'p', 'name'), children(infos[0], 'p', 'spec')
+    if len(names) != 1 or len(specs) != 1 or any(isinstance(c, Element) for c in names[0].children + specs[0].children):
         return None
-    qty = num[0].text()
-    if not re.fullmatch(r'(?:[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)개', qty):
+    spec = re.fullmatch(SPEC_PATTERN, specs[0].text())
+    if not spec:
         return None
-    # 이미지 링크와 모바일 상태·가격 중복은 읽지 않는다. 이름과 별도로 표시된 옵션은 정확히 대조한다.
-    option = normal(' '.join(n.text() if isinstance(n, Element) else n for n in names[0].children if n is not anchor))
-    return {'number': pairs['주문번호'], 'payment': pairs['결제방식'],
-            'items': [{'productId': query['it_id'][0], 'name': anchor.text(),
-                       'option': option or None, 'quantity': int(qty[:-1].replace(',', ''))}]}
+    pays = by_class(doc.root, 'dl', 'pay_info')
+    if len(pays) != 1:
+        return None
+    first = children(pays[0], 'div')
+    pay_dt = children(first[0], 'dt') if first else []
+    pay_dd = children(first[0], 'dd') if first else []
+    if len(pay_dt) != 1 or pay_dt[0].text() != '결제방식' or len(pay_dd) != 1 or not pay_dd[0].text():
+        return None
+    return {'number': number, 'payment': pay_dd[0].text(),
+            'items': [{'name': names[0].text(), 'optionName': spec[1], 'option': spec[2],
+                       'quantity': int(spec[3].replace(',', '')), 'unit': money['단가'], 'supply': money['공급가액'],
+                       'vat': money['부가세'], 'total': money['총금액']}]}
 
 
 def confirm_detail(source, number, fields, product_name):
+    """번호·월 마감 정산·상품명·옵션·수량·줄 금액이 모두 맞을 때만 확인. 상품 ID 링크가 없어 상품명으로 대조한다."""
     result = detail_snapshot(source)
-    if not result or result['number'] != number or result['payment'] != one(fields, 'od_settle_case'):
+    if (not result or result['number'] != number or one(fields, 'od_settle_case') != '월 마감 정산' or
+            result['payment'] != '월 마감 정산'):
         return None
     item = result['items'][0]
-    if (item['productId'] != one(fields, 'it_id[]') or item['quantity'] != int(one(fields, 'ct_qty[]')) or
-            item['name'] != normal(product_name)):
+    option_id = one(fields, 'io_id[]')
+    if (not isinstance(product_name, str) or not normal(product_name) or item['name'] != normal(product_name) or
+            item['quantity'] != int(one(fields, 'ct_qty[]'))):
         return None
-    expected_option = normal(one(fields, 'io_id[]').replace('\x1e', ' > '))
-    if item['option'] is not None and item['option'] != expected_option:
+    # 여러 단계 옵션(\x1e)의 표기는 아직 보지 못했다. 옵션 유무가 기대와 다르면 같은 상품인지 몰라 멈춘다.
+    if '\x1e' in option_id or (option_id == '') != (item['option'] is None):
         return None
-    return {'optionUnverified': True} if item['option'] is None else {}
+    if option_id and normal(item['option']) != normal(option_id):
+        return None
+    total = int(one(fields, 'ct_price[]'))
+    if (item['total'] != total or item['unit'] * item['quantity'] != item['total'] or
+            item['supply'] + item['vat'] != item['total']):
+        return None
+    return {}
 
 
 def safe_structure(source):
@@ -107,4 +131,6 @@ def safe_structure(source):
     result = detail_snapshot(source)
     return {'state': 'CONFIRMED' if result else 'UNKNOWN',
             'monthlySettlement': bool(result and result['payment'] == '월 마감 정산'),
-            'positions': ['div.all-info li > div > b + span', 'div.table-list2 > div.list > ul.cb'] if result else []}
+            'specKind': ('option' if result['items'][0]['option'] is not None else 'quantity') if result else None,
+            'positions': ['div.sd_od_head > div.no > strong', 'article.sd_od_card > dl.amounts',
+                          'div.sd_od_item > div.info > p.name + p.spec', 'dl.pay_info'] if result else []}

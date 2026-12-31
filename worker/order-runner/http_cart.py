@@ -7,9 +7,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from urllib.parse import urlsplit, parse_qs
 
-from http_login_draft import VendorHttpSession, LoginError, check_stop_signal
+from http_login_draft import VendorHttpSession, LoginError, ScreenChangedError, check_stop_signal
 
 
 def normal(value):
@@ -79,8 +78,12 @@ def controls(form):
 
 
 def serialize(form):
+    return serialize_nodes(controls(form))
+
+
+def serialize_nodes(nodes):
     pairs = []
-    for n in controls(form):
+    for n in nodes:
         a = n.attrs
         kind = a.get('type', '').lower()
         if 'disabled' in a or kind in ('button', 'submit', 'reset', 'file', 'image'):
@@ -111,6 +114,13 @@ def one(pairs, name):
 
 def replace(pairs, name, value):
     return [(k, v) for k, v in pairs if k != name] + [(name, value)]
+
+
+def set_one(pairs, name, value):
+    """정확히 하나인 필드의 값만 제자리에서 바꾼다. 브라우저 직렬화 순서를 보존한다."""
+    if len(values(pairs, name)) != 1:
+        raise LoginError('필수 필드 누락 또는 중복')
+    return [(k, value if k == name else v) for k, v in pairs]
 
 
 def positive_int(value):
@@ -179,47 +189,37 @@ class OrderDraft:
 
 
 def build_order_draft(vendor, html, row, recipient):
+    if vendor != 'bofeel':
+        # 이로움 주문서는 12-30 새 화면 전용 준비(eroum_order_form)만 쓴다. 예전 표지·필드 판정은 근거가 없어 지웠다.
+        raise ScreenChangedError('이로움 예전 주문서 초안 경로 사용 중지')
     document = Document(html)
-    form = document.form('simple_order' if vendor == 'eroum' else 'frmOrder')
+    form = document.form('frmOrder')
     nodes = controls(form)
     names = {n.attrs['name'] for n in nodes}
     defaults = serialize(form)
-    if vendor == 'eroum':
-        mode_found = any(n.has_class('ad_sel_addr') and n.attrs.get('data-value') == 'new' and
-                         n.text() == '신규 배송지' for n in form.all())
-        mapping = {'od_b_name': 'name', 'od_b_tel': 'phone', 'od_b_hp': 'phone',
-                   'od_b_zip': 'postcode', 'od_b_addr1': 'address',
-                   'od_b_addr2': 'detail', 'od_memo': 'memo'}
-        action = urllib.parse.urljoin('/shop/simple_order.php', form.attrs.get('action', ''))
-        expected_action = '/shop/orderformupdate.php'
-        product_required = {'it_id[]', 'io_id[]', 'ct_qty[]', 'prodMemo[]'}
-        product_match = (values(defaults, 'it_id[]') == [row.product_id] and
-                         values(defaults, 'ct_qty[]') == [str(row.quantity)] and
-                         values(defaults, 'io_id[]') == [row.option])
-    else:
-        mode_found = any(n.attrs.get('id') == 'shippingNew' and n.attrs['name'] == 'shipping' for n in nodes)
-        mode_found = mode_found and any(n.attrs.get('for') == 'shippingNew' and n.text() == '직접 입력'
-                                        for n in form.all('label'))
-        mapping = {'receiverName': 'name', 'receiverZonecode': 'postcode',
-                   'receiverAddress': 'address', 'receiverAddressSub': 'detail',
-                   'receiverPhone': 'phone', 'receiverCellPhone': 'phone', 'orderMemo': 'memo'}
-        action = urllib.parse.urljoin('/order/order.php', form.attrs.get('action', ''))
-        expected_action = '/order/order_ps.php'
-        product_required = {'cartSno[]'}
-        expected_rows = row if isinstance(row, list) else [row]
-        product_match = (sorted(values(defaults, 'cartSno[]')) == sorted(r.cart_id for r in expected_rows) and
-                         len(set(values(defaults, 'cartSno[]'))) == len(expected_rows))
+    mode_found = any(n.attrs.get('id') == 'shippingNew' and n.attrs['name'] == 'shipping' for n in nodes)
+    mode_found = mode_found and any(n.attrs.get('for') == 'shippingNew' and n.text() == '직접 입력'
+                                    for n in form.all('label'))
+    mapping = {'receiverName': 'name', 'receiverZonecode': 'postcode',
+               'receiverAddress': 'address', 'receiverAddressSub': 'detail',
+               'receiverPhone': 'phone', 'receiverCellPhone': 'phone', 'orderMemo': 'memo'}
+    action = urllib.parse.urljoin('/order/order.php', form.attrs.get('action', ''))
+    expected_action = '/order/order_ps.php'
+    product_required = {'cartSno[]'}
+    expected_rows = row if isinstance(row, list) else [row]
+    product_match = (sorted(values(defaults, 'cartSno[]')) == sorted(r.cart_id for r in expected_rows) and
+                     len(set(values(defaults, 'cartSno[]'))) == len(expected_rows))
     missing = sorted((set(mapping) | product_required) - names)
     fields = list(defaults)
     for name, source in mapping.items():
         if name in names:
             fields = replace(fields, name, recipient[source])
-    if vendor == 'bofeel' and mode_found:
+    if mode_found:
         fields = replace(fields, 'shipping', 'shippingNew')
-    permitted = set(mapping) | ({'shipping'} if vendor == 'bofeel' else set())
+    permitted = set(mapping) | {'shipping'}
     untouched = [(k, v) for k, v in fields if k not in permitted] == [(k, v) for k, v in defaults if k not in permitted]
     report = {'vendor': vendor, 'field_names': sorted(names), 'missing_fields': missing,
-              'address_mode_found': mode_found, 'address_mode': 'new' if vendor == 'eroum' else 'shippingNew',
+              'address_mode_found': mode_found, 'address_mode': 'shippingNew',
               'action_matches': action == expected_action, 'product_binding_matches': product_match,
               'defaults_preserved': untouched, 'changed_field_names': sorted(k for k in permitted if k in names),
               'submission_allowed': False}
@@ -227,74 +227,96 @@ def build_order_draft(vendor, html, row, recipient):
     return OrderDraft(fields, report)
 
 
-def parse_cart(vendor, html):
+EROUM_CART_EMPTY_TEXT = '장바구니에 담긴 상품이 없습니다.'
+
+
+def eroum_class_nodes(root, tag, name):
+    return [n for n in root.all(tag) if n.has_class(name)]
+
+
+def parse_eroum_cart(html):
+    """12-30 새 장바구니. 빈 표시 전부가 맞고 상품 줄이 하나도 없을 때만 빈 장바구니로 본다.
+
+    상품 줄(ul.sd_cart_list > li[data-ct-id])의 세부 구조는 아직 학습하지 않았다. 줄이 있으면 비어 있지 않음으로
+    멈추고, 빈 표시가 일부만 맞거나 모르는 구조면 화면 변경으로 멈춘다. 이로움 장바구니는 변경하지 않는다.
+    """
     document = Document(html)
-    form = document.form('frmcartlist' if vendor == 'eroum' else 'frmCart')
+    try:
+        form = document.form('frmcartlist')
+    except LoginError:
+        raise ScreenChangedError('이로움 장바구니 화면 구조 변경') from None
+    root = document.root
+    carts = eroum_class_nodes(root, 'div', 'sd_cart')
+    lists = eroum_class_nodes(root, 'ul', 'sd_cart_list')
+    counts = [n for n in root.all() if n.attrs.get('id') == 'sdCount']
+    rows = [n for n in root.all() if 'data-ct-id' in n.attrs]
+    if len(carts) != 1 or len(lists) != 1 or len(counts) != 1 or lists[0] not in carts[0].all('ul'):
+        raise ScreenChangedError('이로움 장바구니 화면 구조 변경')
+    count = re.fullmatch(r'\((\d+)/(\d+)\)', counts[0].text())
+    items = [c for c in lists[0].children if isinstance(c, Element)]
+    if rows or items or (count and count[2] != '0') or not carts[0].has_class('is_empty'):
+        # 줄이 하나라도 보이면 다른 사람이 담은 상품일 수 있다. 구조와 무관하게 변경 없이 멈춘다.
+        if rows or items or (count and count[2] != '0'):
+            raise LoginError('빈 장바구니 미확인: 변경 없이 중단')
+        raise ScreenChangedError('이로움 장바구니 화면 구조 변경')
+    empties = eroum_class_nodes(carts[0], 'div', 'sd_cart_empty')
+    messages = [p.text() for e in empties for p in e.all('p')]
+    fields = serialize(form)
+    names = [n.attrs.get('name') for n in form.all('input')]
+    holders = [n for n in form.all('div') if n.attrs.get('id') == 'sdCartFields']
+    if (len(empties) != 1 or messages != [EROUM_CART_EMPTY_TEXT] or lists[0].text() or not count or
+            count[0] != '(0/0)' or sorted(names) != ['act', 'only_recipient', 'records', 'url'] or
+            values(fields, 'records') != ['0'] or len(holders) != 1 or holders[0].children and
+            any(isinstance(c, Element) or c.strip() for c in holders[0].children)):
+        raise ScreenChangedError('이로움 장바구니 빈 표시 일부 불일치')
+    return CartSnapshot('eroum', [], fields, True)
+
+
+def parse_cart(vendor, html):
+    if vendor == 'eroum':
+        return parse_eroum_cart(html)
+    document = Document(html)
+    form = document.form('frmCart')
     rows = []
-    all_selectors = [n for n in form.all('input') if
-                     (re.fullmatch(r'ct_chk\[\d+\]', n.attrs.get('name', '')) if vendor == 'eroum'
-                      else n.attrs.get('name') == 'cartSno[]')]
+    all_selectors = [n for n in form.all('input') if n.attrs.get('name') == 'cartSno[]']
     for checkbox in all_selectors:
         tr = checkbox.parent
         while tr and tr.tag != 'tr':
             tr = tr.parent
         if not tr:
             raise LoginError('상품 선택자의 행 연결 미확인')
-        inputs = [n for n in tr.all('input')]
         a = checkbox.attrs
-        if vendor == 'eroum':
-            index = re.fullmatch(r'ct_chk\[(\d+)\]', a['name'])[1]
-            pairs = [(n.attrs.get('name'), n.attrs.get('value', '')) for n in inputs]
-            product = one(pairs, f'it_id[{index}]')
-            name = one(pairs, f'it_name[{index}]')
-            quantity = positive_int(a.get('data-qty', ''))
-            hidden_qty = [n.attrs.get('value', '') for n in inputs if n.has_class('cart_qty')]
-            cells = [c for c in tr.children if isinstance(c, Element) and c.tag == 'td']
-            if hidden_qty != [str(quantity)] or len(cells) < 4 or cells[3].text() != str(quantity):
-                raise LoginError('행 속성·숨은 수량·표시 수량 불일치')
-            option_items = [li.text() for well in tr.all() if well.has_class('well') for li in well.all('li')]
-            # 기본 옵션도 모델명과 수량으로 표시된다. 다중 옵션은 추측하지 않는다.
-            if len(option_items) != 1:
-                raise LoginError('단일 옵션 표시 미확인')
-            match = re.fullmatch(r'(.+?)\s+(\d+)개', option_items[0])
-            if not match or match[2] != str(quantity):
-                raise LoginError('옵션 행 수량 미확인')
-            option = '' if match[1] == name else match[1]
-            cart_id = a.get('data-ctid', '')
-        else:
-            product, name = a.get('data-goods-no', ''), a.get('data-goods-nm', '')
-            # 사이트 상품명 뒤에는 '[ 입고 예정 안내', '[ 2일 출고지연 ]' 같은 출고 안내가 붙는다(동행 sk-130, BFSC-01,
-            # BFMB-109, BFSH-202, 올인원 논슬립 매트 등 12-08 조회). 안내 문구는 바뀌므로 모델 표기만 남긴다.
-            name = re.sub(r'\s+\[.*$', '', name)
-            quantity = positive_int(a.get('data-default-goods-cnt', ''))
-            # 장바구니는 분리형 옵션을 '블루/1개 ~ 2개'처럼 공백 없는 '/'로 표시한다(2026-11-11 실제 확인).
-            # 연결표 표기 '블루 / 1개 ~ 2개'와 같게 구분자 앞뒤 공백을 정규화한다.
-            option = ' / '.join(re.sub(r'\s*\(\s*개당\s*:?.*$', '', part).strip()
-                                for part in re.split(r'\s*/\s*', normal(a.get('data-option-nm', ''))))
-            cart_id = a.get('value', '')
-            displays = [n.text() for n in tr.all('strong') if n.parent and n.parent.has_class('order_goods_num')]
-            if displays != [str(quantity) + '개']:
-                raise LoginError('장바구니 표시 수량 불일치')
+        product, name = a.get('data-goods-no', ''), a.get('data-goods-nm', '')
+        # 사이트 상품명 뒤에는 '[ 입고 예정 안내', '[ 2일 출고지연 ]' 같은 출고 안내가 붙는다(동행 sk-130, BFSC-01,
+        # BFMB-109, BFSH-202, 올인원 논슬립 매트 등 12-08 조회). 안내 문구는 바뀌므로 모델 표기만 남긴다.
+        name = re.sub(r'\s+\[.*$', '', name)
+        quantity = positive_int(a.get('data-default-goods-cnt', ''))
+        # 장바구니는 분리형 옵션을 '블루/1개 ~ 2개'처럼 공백 없는 '/'로 표시한다(2026-11-11 실제 확인).
+        # 연결표 표기 '블루 / 1개 ~ 2개'와 같게 구분자 앞뒤 공백을 정규화한다.
+        option = ' / '.join(re.sub(r'\s*\(\s*개당\s*:?.*$', '', part).strip()
+                            for part in re.split(r'\s*/\s*', normal(a.get('data-option-nm', ''))))
+        cart_id = a.get('value', '')
+        displays = [n.text() for n in tr.all('strong') if n.parent and n.parent.has_class('order_goods_num')]
+        if displays != [str(quantity) + '개']:
+            raise LoginError('장바구니 표시 수량 불일치')
         if not product or not name or not cart_id or not a.get('value'):
             raise LoginError('행 상품·삭제 식별자 누락')
         rows.append(CartRow(product, name, option, quantity, a['name'], a['value'], cart_id))
     if len({r.cart_id for r in rows}) != len(rows):
         raise LoginError('장바구니 행 식별자 중복')
-    marker = ('장바구니가 비어 있습니다.' if vendor == 'eroum' else '장바구니에 담겨있는 상품이 없습니다.')
-    return CartSnapshot(vendor, rows, serialize(form), marker in form.text())
+    return CartSnapshot(vendor, rows, serialize(form), '장바구니에 담겨있는 상품이 없습니다.' in form.text())
 
 
 PRODUCTS = {'eroum': ('PRO2022102700012', 'DYJ-03'), 'bofeel': ('1000000025', 'BFSH10')}
 
 
 def deletion_fields(snapshot, row):
+    if snapshot.vendor != 'bofeel':
+        raise ScreenChangedError('이로움 장바구니 변경 경로 사용 중지')
     if snapshot.rows != [row]:
         raise LoginError('선택 삭제는 검증된 단일 행만 허용')
     product, model = PRODUCTS[snapshot.vendor]
     snapshot.require_single(product, model)
-    if snapshot.vendor == 'eroum':
-        fields = [(k, v) for k, v in snapshot.fields if not k.startswith('ct_chk[') and k != 'ct_all']
-        return replace(fields, 'act', 'seldelete') + [(row.selector, row.selector_value)]
     fields = [(k, v) for k, v in snapshot.fields if k != 'cartSno[]']
     return replace(fields, 'mode', 'cartDelete') + [('cartSno[]', row.cart_id)]
 
@@ -333,31 +355,18 @@ class CartSession(VendorHttpSession):
     def _operation(self, path, fields=None):
         if not self.authenticated:
             raise LoginError('인증 확인 전 작업 금지')
+        if self.vendor != 'bofeel':
+            # 12-30 새 이로움 장바구니의 상품 줄 구조는 학습 전이다. 담기·삭제·주문서 이동을 보내지 않는다.
+            raise ScreenChangedError('이로움 장바구니 변경 경로 사용 중지')
         product, _ = PRODUCTS[self.vendor]
-        item_path = ('/shop/item.php?it_id=' if self.vendor == 'eroum' else '/goods/goods_view.php?goodsNo=') + product
+        item_path = '/goods/goods_view.php?goodsNo=' + product
         order_path = self.order_path
         if fields is None:
-            scoped_item = (self.vendor == 'bofeel' and any(path == '/goods/goods_view.php?goodsNo=' + p for p, _ in self.approved_bofeel_items))
+            scoped_item = any(path == '/goods/goods_view.php?goodsNo=' + p for p, _ in self.approved_bofeel_items)
             if path not in (item_path, order_path) and not scoped_item:
                 raise LoginError('허용 GET 범위 밖 요청')
         else:
-            if self.vendor == 'eroum':
-                if path == '/shop/itemcart.php':
-                    if one(fields, 'sw_direct') != '0' or values(fields, 'it_id[]') != [product]:
-                        raise LoginError('담기 payload 범위 밖 요청')
-                elif path == '/shop/cartupdate.php':
-                    if one(fields, 'act') not in ('seldelete', 'buy') or not self.created_row:
-                        raise LoginError('선택 행 payload 범위 밖 요청')
-                    index = re.fullmatch(r'ct_chk\[(\d+)\]', self.created_row.selector)[1]
-                    checks = [(k, v) for k, v in fields if k.startswith('ct_chk[')]
-                    if checks != [(self.created_row.selector, self.created_row.selector_value)] or one(fields, f'it_id[{index}]') != product:
-                        raise LoginError('삭제 대상 불일치')
-                    if one(fields, 'act') == 'buy' and (self.order_path is not None or
-                            one(fields, 'only_recipient') != '0'):
-                        raise LoginError('주문서 이동 범위 밖 요청')
-                else:
-                    raise LoginError('허용 POST 범위 밖 요청')
-            elif path == '/order/cart_ps.php':
+            if path == '/order/cart_ps.php':
                 mode = one(fields, 'mode')
                 if mode == 'cartIn':
                     permitted = self.approved_bofeel_items or {(product, '31')}
@@ -373,9 +382,8 @@ class CartSession(VendorHttpSession):
             else:
                 raise LoginError('허용 POST 범위 밖 요청')
             # 요청 전에 예약한다. 응답 유실 후 같은 변경을 재전송하지 않는다.
-            key = (path, one(fields, 'act') if self.vendor == 'eroum' and path.endswith('cartupdate.php')
-                   else one(fields, 'mode') if self.vendor == 'bofeel' else 'add')
-            if self.vendor == 'bofeel' and one(fields, 'mode') == 'cartIn':
+            key = (path, one(fields, 'mode'))
+            if one(fields, 'mode') == 'cartIn':
                 key += (one(fields, 'goodsNo[]'), one(fields, 'optionSno[]'))
             if key in self.mutations:
                 raise LoginError('동일 변경 자동 재전송 금지')
@@ -397,21 +405,6 @@ class CartSession(VendorHttpSession):
                 raw = gzip.decompress(raw)
             text = raw.decode(response.headers.get_content_charset() or 'utf-8', errors='replace')
             check_stop_signal(text)
-            if (status == 302 and self.vendor == 'eroum' and path == '/shop/cartupdate.php' and
-                    urllib.parse.urljoin(self.origin + path, response.headers.get('Location', '')) == self.origin + self.cart_path):
-                if one(fields, 'act') != 'seldelete':
-                    raise LoginError('주문서 대신 장바구니 이동: 중단')
-                return ''
-            if status in (302, 303) and self.vendor == 'eroum' and path == '/shop/cartupdate.php' and one(fields, 'act') == 'buy':
-                target = urlsplit(urllib.parse.urljoin(self.origin + path, response.headers.get('Location', '')))
-                query = parse_qs(target.query, keep_blank_values=True)
-                if (target.scheme != 'https' or target.netloc != urlsplit(self.origin).netloc or
-                        target.path != '/shop/simple_order.php' or target.fragment or
-                        set(query) != {'od_id'} or len(query['od_id']) != 1 or
-                        not re.fullmatch(r'\d+', query['od_id'][0])):
-                    raise LoginError('주문서 이동 경로 미확인')
-                self.order_path = target.path + '?' + target.query
-                return ''
             if status != 200:
                 raise LoginError('작업 HTTP 응답 미확인: 재전송 없이 중단')
             return text
@@ -420,70 +413,46 @@ class CartSession(VendorHttpSession):
         if self.created_row != row:
             raise LoginError('이 실행의 승인된 행 아님')
         fields = deletion_fields(snapshot, row)
-        return self._operation('/shop/cartupdate.php' if self.vendor == 'eroum' else '/order/cart_ps.php', fields)
+        return self._operation('/order/cart_ps.php', fields)
 
     def add_one(self, snapshot):
+        if self.vendor != 'bofeel':
+            raise ScreenChangedError('이로움 장바구니 변경 경로 사용 중지')
         snapshot.require_empty()
         if snapshot.vendor != self.vendor or self.created_row:
             raise LoginError('중복 담기 또는 업체 불일치')
         product, model = PRODUCTS[self.vendor]
-        path = ('/shop/item.php?it_id=' if self.vendor == 'eroum' else '/goods/goods_view.php?goodsNo=') + product
-        html = self._operation(path)
-        form = Document(html).form('fitem' if self.vendor == 'eroum' else 'frmView')
-        fields = serialize(form)
-        idkey = 'it_id[]' if self.vendor == 'eroum' else 'goodsNo[]'
-        qtykey = f'ct_qty[{product}][]' if self.vendor == 'eroum' else 'goodsCnt[]'
-        optionkey = f'io_id[{product}][]' if self.vendor == 'eroum' else 'optionSno[]'
-        if values(fields, idkey) != [product] or values(fields, qtykey) != ['1'] or len(values(fields, optionkey)) != 1:
+        html = self._operation('/goods/goods_view.php?goodsNo=' + product)
+        fields = serialize(Document(html).form('frmView'))
+        if values(fields, 'goodsNo[]') != [product] or values(fields, 'goodsCnt[]') != ['1'] or len(values(fields, 'optionSno[]')) != 1:
             raise LoginError('상품 폼 ID·수량·옵션 미확인')
-        if self.vendor == 'eroum':
-            if one(fields, optionkey) != '':
-                raise LoginError('승인된 기본 옵션 아님')
-            fields = replace(fields, 'sw_direct', '0')
-        else:
-            if one(fields, 'optionFl') != 'n' or not one(fields, optionkey):
-                raise LoginError('승인된 단일 기본 옵션 아님')
-            fields = replace(replace(fields, 'mode', 'cartIn'), 'cartMode', '')
-        response = self._operation('/shop/itemcart.php' if self.vendor == 'eroum' else '/order/cart_ps.php', fields)
-        if self.vendor == 'eroum':
-            if response != 'OK':
-                raise LoginError('담기 응답 미확인')
-        else:
-            try:
-                data = json.loads(response)
-            except ValueError:
-                raise LoginError('담기 JSON 응답 미확인') from None
-            if not isinstance(data, dict) or str(data.get('error', '0')).lower() not in ('0', 'false', 'none', ''):
-                raise LoginError('담기 오류 응답')
+        if one(fields, 'optionFl') != 'n' or not one(fields, 'optionSno[]'):
+            raise LoginError('승인된 단일 기본 옵션 아님')
+        fields = replace(replace(fields, 'mode', 'cartIn'), 'cartMode', '')
+        response = self._operation('/order/cart_ps.php', fields)
+        try:
+            data = json.loads(response)
+        except ValueError:
+            raise LoginError('담기 JSON 응답 미확인') from None
+        if not isinstance(data, dict) or str(data.get('error', '0')).lower() not in ('0', 'false', 'none', ''):
+            raise LoginError('담기 오류 응답')
         after = self.get_cart()
         self.created_row = after.require_single(product, model)
         return after
 
     def open_order(self):
+        if self.vendor != 'bofeel':
+            raise ScreenChangedError('이로움 장바구니 변경 경로 사용 중지')
         if not self.created_row:
             raise LoginError('검증된 상품 없이 주문서 조회 금지')
-        if self.vendor == 'eroum':
-            document = Document(self.cart_html)
-            form = document.form('frmcartlist')
-            action = urllib.parse.urljoin(self.origin + self.cart_path, form.attrs.get('action', ''))
-            # 실제 단일 행 폼과 학습한 장바구니 선택 분기만 허용한다.
-            if (action != self.origin + '/shop/cartupdate.php' or
-                    not re.search(r'function\s+form_check\s*\(act\)', self.cart_html) or
-                    not re.search(r'if\s*\(act\s*==\s*"buy"\)', self.cart_html) or
-                    'f.act.value = act;' not in self.cart_html or 'f.submit();' not in self.cart_html):
-                raise LoginError('장바구니 주문서 이동 스크립트 변경')
-            snapshot = parse_cart(self.vendor, self.cart_html)
-            fields = replace(deletion_fields(snapshot, self.created_row), 'act', 'buy')
-            self._operation('/shop/cartupdate.php', fields)
-        else:
-            # 전체 상품 주문은 쿠폰이 없는 경우 order.php GET만 수행한다.
-            if ('function gd_order_all()' not in self.cart_html or
-                    "location.href='../order/order.php';" not in self.cart_html or
-                    any(n.has_class('js_btn_coupon_cancel') for n in Document(self.cart_html).root.all())):
-                raise LoginError('보필 전체 상품 주문 흐름 미확인 또는 쿠폰 적용 상태')
-            if self.order_path is not None:
-                raise LoginError('주문서 중복 이동 금지')
-            self.order_path = '/order/order.php'
+        # 전체 상품 주문은 쿠폰이 없는 경우 order.php GET만 수행한다.
+        if ('function gd_order_all()' not in self.cart_html or
+                "location.href='../order/order.php';" not in self.cart_html or
+                any(n.has_class('js_btn_coupon_cancel') for n in Document(self.cart_html).root.all())):
+            raise LoginError('보필 전체 상품 주문 흐름 미확인 또는 쿠폰 적용 상태')
+        if self.order_path is not None:
+            raise LoginError('주문서 중복 이동 금지')
+        self.order_path = '/order/order.php'
         html = self._operation(self.order_path)
         if '로그아웃' not in html:
             raise LoginError('주문서 인증 상태 미확인')

@@ -1,261 +1,362 @@
-"""이로움의 합성 옵션·다품목·신규 배송지·제출 금지 회귀 시험. 사이트 요청 없음."""
+"""12-30 새 이로움 간편 주문서: 상품 줄·신규 배송지·소스 고정·금액(묶음할인·우대할인) 시험."""
 import copy
-import io
 import json
+from pathlib import Path
+import subprocess
+import sys
 import unittest
-import urllib.request
 from unittest.mock import Mock, patch
 
-from http_amounts import verify_eroum, validate_amount_snapshot
-from http_cart import CartSnapshot, OrderDraft, one, replace, values
-from http_login_draft import LoginError
-from http_preparation import eroum_option, eroum_product_fields
-from http_queue import QueueSession, draft_amounts, prepare_eroum_group, run
-from http_submission import submit_prepared
-from test_http_amounts import eroum_case
-from test_http_queue import eroum_source, group, product, row
+sys.path.insert(0, str(Path(__file__).parent / 'test_helpers'))
+
+import eroum_order_form as form
+from eroum_screen import (FakeQuotes, RECIPIENT, fake_render, group, option, order_page, product, ready_fields,
+                          real_source, row, vip_response)
+from http_amounts import quote_request, render, sales_discount_fields, verify_eroum, vip_amounts, display_amount
+from http_cart import OrderDraft, one, replace, values
+from http_login_draft import LoginError, ScreenChangedError
+from http_queue import draft_amounts, prepare_eroum_group, run, safe_failure
+
+PID, OPT_PID = 'PRO2022102700012', 'PRO2022042900001'
 
 
-def multi_case():
-    first = row(quantity=2, memo='문 앞')
-    second = row(line=2, quantity=3, memo='')
-    second['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색')
-    option = dict(io_id='회색', io_type='0', io_use='1', io_price='4', io_sold_out='0', io_send_cost_type='1', io_send_cost='2', io_send_cost_free='3')
-    objects = {first['mapping']['productId']: product(), second['mapping']['productId']: dict(product(), it_id='PRO2022042900001', options=[option])}
-    g = group(rows=[first, second]); source = eroum_source()
-    with patch('http_queue.verify_eroum'):
-        draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), g, source, objects)
-    for key, value in dict(pen_type='0', od_delivery_type='delivery1', od_cp_price='0', od_price='0',
-                           org_od_price='0', od_send_cost='0', od_send_cost2='0', od_installation_cost='0').items():
-        draft.fields = replace(draft.fields, key, value)
-    requests = [
-        dict(path='./ajax.od_send_cost.php', data=dict(it_id=list(objects), qty=[2,3], it_price=[10,14],
-             it_line_price=[20,42], io_id=['','회색'], ca_id22=['',''], ca_id_raw=['',''], ca_id2_raw=['',''], ca_id3_raw=['',''])),
-        dict(path='./ajax.installation_cost.php', data=dict(it_ids=list(objects), ct_qtys=[2,3]))]
-    calculated = [(k,v) for k,v in draft.fields if k != 'ct_price[]'] + [('ct_price[]','20'), ('ct_price[]','42')]
-    first_render = dict(fields=calculated, requests=requests)
-    for key, value in dict(od_price='62', org_od_price='62', od_send_cost='7', od_installation_cost='3').items():
-        calculated = replace(calculated, key, value)
-    last_render = dict(fields=calculated, requests=requests,
-                       display={'#order_price':'62','#delivery_price':'7','#add_installation_price':'3','#total_price':'72'})
-    return Mock(read_amount=Mock(side_effect=[7,3,0])), draft, g, source, objects, [first_render,last_render]
+def objects(**changes):
+    return {PID: product(**changes)}
 
 
-class EroumPreparationTests(unittest.TestCase):
-    def test_option_selection_refuses_unknown_duplicate_soldout_and_ambiguous_amounts(self):
-        _,_,_,_,objects,_ = multi_case()
-        obj = objects['PRO2022042900001']
-        self.assertEqual(eroum_option(obj,'회색')['io_price'], '4')
-        for change in ('missing','duplicate','soldout','reserve','negative','bool','missing_price'):
-            value = copy.deepcopy(obj); option = value['options'][0]
-            if change == 'missing': option['io_id'] = '초록'
-            if change == 'duplicate': value['options'].append(copy.deepcopy(option))
-            if change == 'soldout': option['io_sold_out'] = '1'
-            if change == 'reserve': option.pop('io_sold_out')
-            if change == 'negative': option['io_price'] = '-1'
-            if change == 'bool': option['io_send_cost'] = True
-            if change == 'missing_price': option.pop('io_price')
-            with self.subTest(change=change), self.assertRaises(LoginError): eroum_option(value, '회색')
-        with self.assertRaises(LoginError): eroum_option(product(), '회색')
-        # 추가옵션·사용 중지 옵션은 기본 상품 분기로 계산하지 않고 보류한다(12-28).
-        for key, value_ in (('io_type', '1'), ('io_use', '0'), ('io_type', None), ('io_use', None)):
-            value = copy.deepcopy(obj)
-            if value_ is None: value['options'][0].pop(key)
-            else: value['options'][0][key] = value_
-            with self.subTest(key=key, value=value_), self.assertRaises(LoginError): eroum_option(value, '회색')
+class OrderFormTests(unittest.TestCase):
+    def test_form_attributes_new_address_and_disabled_recipient_fields(self):
+        source = order_page()
+        form.new_address_marker(form.order_form(source))
+        before, after = form.default_parts(form.order_form(source))
+        names = [k for k, _ in before + after]
+        self.assertNotIn('pen_id', names)
+        self.assertNotIn('pen_nm', names)
+        self.assertEqual(names[-1], 'typereceipt_manager_name')
+        for page in (order_page(onsubmit='return form_submit(this);'), order_page(action='other.php'),
+                     order_page().replace('name="forderform"', 'name="other"'), order_page().replace('method="post"', 'method="get"')):
+            with self.subTest(page=page[60:120]), self.assertRaises(ScreenChangedError):
+                form.order_form(page)
+        with self.assertRaises(ScreenChangedError):
+            form.new_address_marker(form.order_form(order_page(new_address=False)))
+        with self.assertRaises(ScreenChangedError):
+            form.new_address_marker(form.order_form(order_page().replace('>신규 배송지<', '>최근 배송지<')))
+        for page in (order_page(items='<li>남은 상품</li>'), order_page(pen_disabled=True),
+                     order_page().replace('name="pen_type" value="0"', 'name="pen_type" value="1"'),
+                     order_page().replace('name="od_b_name"', 'name="od_b_nm"')):
+            with self.subTest(page=page[:10]), self.assertRaises(ScreenChangedError):
+                form.default_parts(form.order_form(page))
 
-    def test_sporty_unspecified_color_is_prepared_only_when_site_has_orange_alone(self):
-        """12-29: 색상 미기재 SPORTY는 사이트 옵션이 오렌지 하나일 때만 담고, 색 추가·품절된 다른 색·오렌지 품절·형식 변경은 보류한다."""
-        from http_queue import check_mapping
-        def sporty_row(defaulted=True):
-            r = row()
-            r['mapping'] = dict(productId='PRO2026012900001', model='SPORTY', optionName='오렌지', optionId='오렌지',
-                                **({'optionDefaulted': True} if defaulted else {}))
-            return r
-        def site(*colors, sold=()):
-            options = [dict(io_id=c, io_type='0', io_use='1', io_price='0', io_sold_out='1' if c in sold else '0',
-                            io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0') for c in colors]
-            return dict(product(), it_id='PRO2026012900001', options=options)
-        def prepare(r, obj):
-            with patch('http_queue.verify_eroum'):
-                return prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=[r]), eroum_source(), {'PRO2026012900001': obj})
-        draft = prepare(sporty_row(), site('오렌지'))
-        self.assertEqual(values(draft.fields, 'io_id[]'), ['오렌지'])
-        for label, obj in (('색상 추가', site('오렌지', '블루')), ('품절된 다른 색', site('오렌지', '블루', sold=('블루',))),
-                           ('오렌지 없음', site('블루')), ('옵션 없음', site()), ('형식 변경', dict(site('오렌지'), options={'io_id': '오렌지'})),
-                           ('오렌지 품절', site('오렌지', sold=('오렌지',)))):
-            with self.subTest(label=label), self.assertRaises(LoginError):
-                prepare(sporty_row(), obj)
-        # 발주서에 오렌지를 적은 행은 사이트 색이 늘어도 기존처럼 그 옵션을 담는다.
-        self.assertEqual(values(prepare(sporty_row(False), site('오렌지', '블루')).fields, 'io_id[]'), ['오렌지'])
-        # 보충 표시는 연결표에 유일 색상을 명시한 상품·같은 옵션에서만 받아들인다.
-        bad = []
-        r = sporty_row(); r['mapping']['optionDefaulted'] = 'true'; bad.append(r)
-        r = row(); r['mapping'] = dict(productId='PRO2022042900001', model='DA-006', optionName='회색', optionId='회색', optionDefaulted=True); bad.append(r)
-        r = row('bofeel'); r['mapping']['optionDefaulted'] = True; bad.append(r)
-        for r in bad:
-            with self.subTest(mapping=r['mapping']), self.assertRaises(LoginError):
-                check_mapping(r.get('vendor', 'bofeel' if r['mapping']['productId'] == '1000000025' else 'eroum'), r)
-        check_mapping('eroum', sporty_row())
+    def test_product_row_matches_select_item_order_and_values(self):
+        obj = product(ca_id='10a0', ca_id2='70_0a', ca_id3=None, it_sc_price=0, io_price=None)
+        fields = form.eroum_product_fields(obj, product_id=PID, quantity=3, memo='문 앞')
+        self.assertEqual([k for k, _ in fields], list(form.ROW_FIELDS))
+        row_ = dict(fields)
+        self.assertEqual(row_['ca_id_delivery[]'], '70_0a')          # 부품 분류가 우선
+        self.assertEqual(row_['ca_id3[]'], '')                      # null → ''
+        self.assertEqual(row_['it_sc_price[]'], '0')                # 숫자 0은 '0'
+        self.assertEqual(row_['io_price[]'], '')                    # 없으면 ''(예전 'undefined' 아님)
+        self.assertEqual((row_['cp_price[]'], row_['ct_price[]'], row_['io_type[]']), ('', '', '0'))
+        self.assertEqual((row_['io_id[]'], row_['prodMemo[]'], row_['ct_qty[]']), ('', '문 앞', '3'))
+        self.assertEqual(dict(form.eroum_product_fields(product(ca_id2='', ca_id3=''), product_id=PID))['ca_id_delivery[]'], '10a0')
 
-    def test_catalog_entries_pass_mapping_check_and_field_builder_with_synthetic_objects(self):
-        """12-28 연결표의 모든 이로움 상품·옵션이 운영 대조와 상품 필드 생성을 통과하고, 판매 제한은 보류한다."""
-        from http_queue import CATALOG, check_mapping
-        source = eroum_source()
-        self.assertGreaterEqual(len(CATALOG['eroum']), 14)
-        for item in CATALOG['eroum']:
-            for option in item['options']:
-                with self.subTest(model=item['model'], option=option['name']):
-                    r = row(); r['mapping'] = dict(productId=item['it_id'], model=item['model'],
-                                                   optionName=option['name'], optionId=option['io_id'])
-                    check_mapping('eroum', r)
-                    site_options = [dict(io_id=o['io_id'], io_type='0', io_use='1', io_price='0', io_sold_out='0',
-                                         io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0')
-                                    for o in item['options'] if o['io_id']]
-                    obj = dict(product(), it_id=item['it_id'], options=site_options)
-                    fields = eroum_product_fields(source, obj, product_id=item['it_id'], option_id=option['io_id'])
-                    self.assertEqual(values(fields, 'it_id[]'), [item['it_id']])
-                    self.assertEqual(values(fields, 'io_id[]'), [option['io_id']])
-                    for change in ('wrong_option', 'wrong_product', 'soldout_item', 'reserve_item', 'min_qty'):
-                        bad, mapping = copy.deepcopy(obj), dict(r['mapping'])
-                        if change == 'wrong_option': mapping['optionId'] = option['io_id'] + 'x'
-                        if change == 'wrong_product': mapping['productId'] = 'PRO0000000000000'
-                        if change == 'soldout_item': bad['stock_status'] = 'soldout'
-                        if change == 'reserve_item': bad['stock_status'] = 'temp_soldout_reserve'
-                        if change == 'min_qty': bad['it_buy_min_qty'] = '2'
-                        with self.assertRaises(LoginError):
-                            if change.startswith('wrong'):
-                                check_mapping('eroum', dict(r, mapping=mapping))
-                            else:
-                                eroum_product_fields(source, bad, product_id=item['it_id'], option_id=option['io_id'])
+    def test_product_row_holds_on_stock_quantity_memo_and_option_problems(self):
+        bad = [(product(stock_status='temp_soldout_reserve'), {}), (product(stock_status='soldout'), {}),
+               (product(it_buy_inc_qty='2'), {}), (product(it_buy_min_qty='3'), {'quantity': 2}),
+               (product(it_buy_max_qty='2'), {'quantity': 3}), (product(), {'quantity': 1000}), (product(), {'quantity': 0}),
+               (product(), {'quantity': True}), (product(), {'memo': '가' * 41}), (product(), {'memo': '첫줄\n둘째'}),
+               (product(it_price='1,000'), {}), (product(it_price=True), {}), (product(io_type='1'), {}),
+               (product(options=[option()]), {}), (product(), {'option_id': '회색'}),
+               (product(options=[option(), option()]), {'option_id': '회색'}),
+               (product(options=[option(io_sold_out='1')]), {'option_id': '회색'}),
+               (product(options=[option(io_type='1')]), {'option_id': '회색'}),
+               (product(options=[option(io_price='1.5')]), {'option_id': '회색'}),
+               ({k: v for k, v in product().items() if k != 'it_sc_price'}, {})]
+        for obj, kwargs in bad:
+            with self.subTest(kwargs=kwargs, obj=str(obj)[:60]), self.assertRaises(LoginError):
+                form.eroum_product_fields(obj, product_id=PID, **kwargs)
+        self.assertEqual(form.quantity_bounds(product(it_buy_min_qty='0', it_buy_max_qty='', it_buy_inc_qty='')), (1, 0, 1))
+        form.eroum_product_fields(product(options=[option()]), product_id=PID, option_id='회색', memo='가' * 40)
 
-    def test_user_answers_1229_ss_darkgray_slim_soldout_and_discontinued(self):
-        """12-29 사용자 답변: SS 회색은 사이트 다크그레이 io_id로 담고, SL-0680 품절 색은 보류하며, 취급 중단 항목은 대조를 통과하지 못한다."""
-        from http_queue import CATALOG, check_mapping
-        def mapped(product_id, model, name):
-            r = row(); r['mapping'] = dict(productId=product_id, model=model, optionName=name, optionId=name); return r
-        def site(product_id, *colors, sold=()):
-            options = [dict(io_id=c, io_type='0', io_use='1', io_price='0', io_sold_out='1' if c in sold else '0',
-                            io_send_cost_type='0', io_send_cost='0', io_send_cost_free='0') for c in colors]
-            return dict(product(), it_id=product_id, options=options)
-        def prepare(r, obj):
-            with patch('http_queue.verify_eroum'):
-                return prepare_eroum_group(Mock(origin='https://eroumcare.com'), group(rows=[r]), eroum_source(), {r['mapping']['productId']: obj})
-        ss = mapped('PRO2021022500268', 'SS', '다크그레이')
-        check_mapping('eroum', ss)
-        self.assertEqual(values(prepare(ss, site('PRO2021022500268', '와인', '다크그레이')).fields, 'io_id[]'), ['다크그레이'])
-        # 연결표에 없는 `회색` io_id는 대조에서 보류한다(별칭은 Node 연결 단계에서만 적용).
-        with self.assertRaises(LoginError): check_mapping('eroum', mapped('PRO2021022500268', 'SS', '회색'))
-        slim = mapped('PRO2025042500004', 'SL-0680', '블랙')
-        self.assertEqual(values(prepare(slim, site('PRO2025042500004', '블랙', '레드', sold=('레드',))).fields, 'io_id[]'), ['블랙'])
+    def test_bulk_discount_same_rule_as_screen(self):
+        obj = product(it_sale_cnt='3', it_sale_percent='9000', it_sale_cnt_02='10', it_sale_percent_02='8000')
+        self.assertEqual(form.line_amount(obj, None, 2, 2, 3), {'listed': 20000, 'total': 20000, 'bulk': 0, 'unit': 10000})
+        self.assertEqual(form.line_amount(obj, None, 3, 3, 3)['total'], 27000)
+        self.assertEqual(form.line_amount(obj, None, 10, 10, 3)['total'], 80000)
+        # 같은 상품 다른 줄의 수량 합으로 단계를 고른다.
+        self.assertEqual(form.line_amount(obj, None, 2, 4, 3)['total'], 18000)
+        # 단계 단가가 판매가보다 비싸면 판매가.
+        self.assertEqual(form.line_amount(product(it_sale_cnt='1', it_sale_percent='12000'), None, 2, 2, 3)['bulk'], 0)
+        # 옵션 가격은 단계 단가에도 더한다.
+        priced = option(io_price='500')
+        self.assertEqual(form.line_amount(obj, priced, 3, 3, 3), {'listed': 31500, 'total': 28500, 'bulk': 3000, 'unit': 10500})
+        # 우수사업소(4)는 첫 우수 단가가 있을 때만 우수 단가.
+        great = product(it_sale_cnt='3', it_sale_percent='9000', it_sale_percent_great='8500')
+        self.assertEqual(form.line_amount(great, None, 3, 3, 4)['total'], 25500)
+        self.assertEqual(form.line_amount(great, None, 3, 3, 3)['total'], 27000)
+        for broken in (product(it_sale_cnt='3', it_sale_percent=''), product(it_sale_cnt='3', it_sale_percent='9천'),
+                       product(it_sale_cnt='3개', it_sale_percent='9000')):
+            with self.subTest(broken=broken['it_sale_percent']), self.assertRaises(LoginError):
+                form.line_amount(broken, None, 3, 3, 3)
+        self.assertEqual(form.member_level(order_page()), 3)
+        with self.assertRaises(ScreenChangedError):
+            form.member_level(order_page(script='var mb_level = 4;'))
+
+    def test_build_fields_replaces_only_recipient_and_clears_jibeon(self):
+        rows = [row(memo='문 앞')]
+        fields = form.build_fields(order_page(), rows, objects(), dict(RECIPIENT, memo='문 앞'))
+        _, after = form.default_parts(form.order_form(order_page()))
+        self.assertEqual(one(fields, 'od_b_name'), RECIPIENT['name'])
+        self.assertEqual((one(fields, 'od_b_tel'), one(fields, 'od_b_hp')), (RECIPIENT['phone'], RECIPIENT['phone']))
+        self.assertEqual((one(fields, 'od_b_zip'), one(fields, 'od_b_addr2')), (RECIPIENT['postcode'], RECIPIENT['detail']))
+        self.assertEqual((one(fields, 'od_memo'), one(fields, 'od_b_addr_jibeon')), ('문 앞', ''))
+        self.assertEqual(one(fields, 'od_name'), 'mock')
+        self.assertIsNone(form.submit_button_problem(order_page(), fields))
+        for change, reason in (({'od_b_hp': ' '}, '휴대폰'), ({'mb_order_approve': '0'}, '주문정지'), ({'dc_id': 'x'}, '계약서'),
+                               ({'stock_status[]': 'soldout'}, '품절'), ({'prodMemo[]': '가' * 41}, '길이')):
+            value = fields
+            for k, v in change.items():
+                value = replace(value, k, v)
+            with self.subTest(change=change):
+                self.assertIn(reason, form.submit_button_problem(order_page(), value))
+        self.assertIn('일반주문', form.submit_button_problem(order_page(), fields + [('pen_id', 'x')]))
+
+    def test_synthetic_source_is_never_accepted_as_learned_screen(self):
+        with self.assertRaises(ScreenChangedError):
+            form.validate_source(order_page())
+
+    def test_submit_process_accepts_only_one_group_with_one_row(self):
+        flags = {'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'eroum', 'EROUM_REFERENCE_PAYMENT_CONFIRMED': 'true',
+                 'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
+        for groups in ([group(), group(rows=[row(line=2)])], [group(rows=[row(), row(line=2)])]):
+            factory = Mock()
+            with self.subTest(groups=len(groups)), self.assertRaises(LoginError):
+                run('eroum', groups, flags, session_factory=factory, execution_mode='SUBMIT')
+            factory.assert_not_called()
+
+    def test_queue_group_builds_rows_and_holds_duplicates_or_mixed_recipients(self):
+        rows = [row(quantity=2, memo='문 앞'), row(line=2, quantity=3, memo='직접 전달', product_id=OPT_PID,
+                                                     option_id='회색', model='DA-006')]
+        objs = {PID: product(), OPT_PID: product(OPT_PID, options=[option()])}
+        with patch('http_queue.verify_eroum'), patch('http_queue.check_mapping'):
+            draft = prepare_eroum_group(None, group(rows), order_page(), objs)
+        self.assertEqual(values(draft.fields, 'prodMemo[]'), ['문 앞', '직접 전달'])
+        self.assertEqual(one(draft.fields, 'od_memo'), '')
+        mixed = copy.deepcopy(rows); mixed[1]['recipient']['address'] = '다른 주소'
+        duplicate = [row(), row(line=2)]
+        for bad in (mixed, duplicate):
+            with patch('http_queue.verify_eroum') as verify, patch('http_queue.check_mapping'), self.assertRaises(LoginError):
+                prepare_eroum_group(None, group(bad), order_page(), objs)
+            verify.assert_not_called()
+
+
+class AmountTests(unittest.TestCase):
+    def case(self, rows=None, objs=None, **quotes):
+        rows = rows or [row()]
+        objs = objs or objects()
+        fields = form.build_fields(order_page(), rows, objs, dict(rows[0]['recipient']))
+        draft = OrderDraft(fields, {'valid': True, 'address_mode': 'new', 'submission_ready': False})
+        draft.expected_fields = list(fields)
+        return FakeQuotes(**quotes), draft, group(rows), order_page(), objs
+
+    def verify(self, session, draft, g, source, objs, renderer=fake_render):
+        with patch('http_amounts.render', side_effect=renderer), patch('http_amounts.remote_script_path', return_value='/js/remote_area_quote.js?v=a'):
+            verify_eroum(session, draft, g, source, objs)
+
+    def test_ready_binds_discounted_payment_and_four_quote_requests(self):
+        s, d, g, source, objs = self.case()
+        self.verify(s, d, g, source, objs)
+        self.assertTrue(d.report['submission_ready'])
+        self.assertEqual(d.report['amounts'], {'settlePrice': 23300, 'listPrice': 20000, 'bulkDiscount': 0, 'vipDiscount': 0,
+                                               'deliveryCharge': 3300, 'installationCharge': 0, 'remoteAreaCharge': 0})
+        self.assertEqual(draft_amounts(d, 'eroum'), {'settlePrice': 23300, 'deliveryCharge': 3300, 'installationCharge': 0, 'remoteAreaCharge': 0})
+        self.assertEqual([c[0] for c in s.calls], ['script', '/shop/ajax.od_send_cost.php', '/shop/ajax.installation_cost.php',
+                                                   '/shop/ajax.remote_area_quote.php', '/shop/ajax.sales_discount.php'])
+        self.assertEqual(s.calls[-1][1], sales_discount_fields({'r0': {'it_id': PID, 'qty': 2, 'amount': 20000, 'bulk': 0,
+                                                                       'orderable': '1', 'selected': '1'}}))
+        self.assertEqual((one(d.fields, 'od_price'), one(d.fields, 'remote_area_fee_seen'), one(d.fields, 'ct_price[]')),
+                         ('20000', '0', '20000'))
+        self.assertTrue(all(isinstance(p, tuple) for p in d.fields))
+
+    def test_bulk_discount_is_in_line_total_and_settle_price(self):
+        objs = objects(it_sale_cnt='2', it_sale_percent='9000')
+        s, d, g, source, objs = self.case(objs=objs)
+        self.verify(s, d, g, source, objs)
+        self.assertEqual(d.report['amounts']['settlePrice'], 18000 + 3300)
+        self.assertEqual(d.report['amounts']['bulkDiscount'], 2000)
+        self.assertEqual(one(d.fields, 'ct_price[]'), '18000')
+
+    def test_vip_discount_installation_and_remote_fee_hold_after_showing_amounts(self):
+        for quotes, reason in (({'vips': [500]}, '우대할인'), ({'install': 5000}, '설치비'),
+                               ({'remote': {'status': True, 'message': '', 'data': {'remote_area_fee': 7000, 'region_type': 'island'}}}, '도서산간')):
+            s, d, g, source, objs = self.case(**quotes)
+            with self.subTest(reason=reason), self.assertRaisesRegex(LoginError, reason):
+                self.verify(s, d, g, source, objs)
+            self.assertFalse(d.report['submission_ready'])
+            self.assertIn('amounts', d.report)
+            self.assertEqual(one(d.fields, 'remote_area_fee_seen'), '')
+        s, d, g, source, objs = self.case(vips=[500])
         with self.assertRaises(LoginError):
-            prepare(mapped('PRO2025042500004', 'SL-0680', '레드'), site('PRO2025042500004', '블랙', '레드', sold=('레드',)))
-        lc = row(); lc['mapping'] = dict(productId='PRO2024101600001', model='LC', optionName='', optionId='')
-        check_mapping('eroum', lc)
-        self.assertEqual(values(prepare(lc, site('PRO2024101600001')).fields, 'io_id[]'), [''])
-        # 취급 중단 항목은 상품번호가 없고 어떤 대조도 통과하지 못한다.
-        for item in [i for i in CATALOG['eroum'] if i.get('discontinued')]:
-            with self.subTest(model=item['model']), self.assertRaises(LoginError):
-                check_mapping('eroum', dict(row(), mapping=dict(productId=item.get('it_id', ''), model=item['model'], optionName='', optionId='')))
+            self.verify(s, d, g, source, objs)
+        self.assertEqual(d.report['amounts']['settlePrice'], 20000 + 3300 - 500)
 
-    def test_multi_option_group_matches_each_line_server_quotes_and_amount_report(self):
-        s,d,g,source,objects,renders = multi_case()
-        with patch('http_amounts.render', side_effect=renders): verify_eroum(s,d,g,source,objects)
-        validate_amount_snapshot(d)
-        self.assertTrue(d.report['totals_match'])
-        self.assertEqual(draft_amounts(d,'eroum'), {'settlePrice':72,'deliveryCharge':7,'installationCharge':3,'remoteAreaCharge':0})
-        extra_fields = s.read_amount.call_args_list[2].args[1]
-        self.assertEqual(values(extra_fields,'it_ids[]'), ['PRO2022102700012']*2 + ['PRO2022042900001']*3)
-        self.assertEqual(values(d.fields,'prodMemo[]'), ['문 앞',''])
-        self.assertEqual(one(d.fields,'od_memo'), '')
+    def test_vip_lookup_failure_or_shape_change_holds(self):
+        for response in ({'result': 'fail'}, {'result': 'success', 'data': {'lines': {}, 'sum': {'vip': 0}}},
+                         {'result': 'success', 'data': {'lines': {'r0': {'vip': '0'}}, 'sum': {'vip': 0}}},
+                         {'result': 'success', 'data': {'lines': {'r0': {'vip': -1}}, 'sum': {'vip': -1}}},
+                         {'result': 'success', 'data': {'lines': {'r0': {'vip': 0}}, 'sum': {'vip': 5}}}, [], None):
+            with self.subTest(response=str(response)[:50]), self.assertRaises(LoginError):
+                vip_amounts(response, 1)
+        self.assertEqual(vip_amounts(vip_response(2, [0, 3]), 2), [0, 3])
+        s, d, g, source, objs = self.case(vips={'result': 'fail'})
+        with self.assertRaisesRegex(LoginError, '우대할인 조회'):
+            self.verify(s, d, g, source, objs)
 
-    def test_multi_tamper_and_discount_mismatch_hold_before_quotes(self):
-        for change in ('option','price','line','quantity','address','memo','request','option_name'):
-            s,d,g,source,objects,renders = multi_case()
-            if change == 'option': d.fields=replace(d.fields,'io_id[]','')
-            if change == 'price': d.fields=replace(d.fields,'it_price[]','99')
-            if change == 'line': renders[0]['fields']=replace(renders[0]['fields'],'ct_price[]','1')
-            if change == 'quantity': g['rows'][1]['quantity']=4
-            if change == 'address': g['rows'][1]['recipient']['address']='다른 시험로'
-            if change == 'memo': d.fields=replace(d.fields,'prodMemo[]','설명 추가')
-            if change == 'request': renders[0]['requests'][0]['data']['it_price'][1]=99
-            if change == 'option_name': g['rows'][1]['mapping']['optionName']='다른 색'
-            with self.subTest(change=change), patch('http_amounts.render',side_effect=renders), self.assertRaises(LoginError):
-                verify_eroum(s,d,g,source,objects)
-            s.read_amount.assert_not_called()
+    def test_request_mismatch_and_tampering_hold_before_or_after_quotes(self):
+        for key, value in (('it_id[]', 'other'), ('ct_qty[]', '3'), ('io_id[]', '회색'), ('od_b_addr1', '다른 주소'),
+                           ('od_settle_case', '신용카드'), ('od_delivery_type', 'delivery2'), ('od_cp_price', '1'),
+                           ('cp_id[]', 'coupon'), ('dc_id', '1'), ('remote_area_fee_seen', '5'), ('prodMemo[]', '다른 비고')):
+            s, d, g, source, objs = self.case()
+            d.fields = replace(d.fields, key, value)
+            with self.subTest(key=key), self.assertRaises(LoginError):
+                self.verify(s, d, g, source, objs)
+            self.assertEqual([c for c in s.calls if c[0] != 'script'], [])
+        s, d, g, source, objs = self.case(); g['rows'][0]['expectedPrice'] = '9,999원'
+        with self.assertRaisesRegex(LoginError, '예상 단가'):
+            self.verify(s, d, g, source, objs)
 
-    def test_multi_changed_final_requests_and_extra_delivery_are_held(self):
-        for change in ('request','total','area'):
-            s,d,g,source,objects,renders = multi_case()
-            renders[1]['requests']=copy.deepcopy(renders[0]['requests'])
-            if change == 'request': renders[1]['requests'][0]['data']['qty'][0]=99
-            if change == 'total': renders[1]['display']['#total_price']='71'
-            if change == 'area': s.read_amount.side_effect=[7,3,1]
-            with self.subTest(change=change), patch('http_amounts.render',side_effect=renders), self.assertRaises(LoginError):
-                verify_eroum(s,d,g,source,objects)
+    def test_renderer_differences_hold(self):
+        def changed(mode):
+            def renderer(*args, **kwargs):
+                result = fake_render(*args, **kwargs)
+                if mode == 'pay': result['display']['#ofPay'] = '1원'
+                if mode == 'bulk': result['display']['#ofBulk'] = '-1원'
+                if mode == 'status': result['display']['remoteStatus'] = 'loading'
+                if mode == 'field': result['fields'] = [[k, '변조' if k == 'od_b_name' else v] for k, v in result['fields']]
+                if mode == 'line': result['fields'] = [[k, '1' if k == 'ct_price[]' else v] for k, v in result['fields']]
+                if mode == 'request': result['requests'][0]['data']['qty'] = [9]
+                if mode == 'rowvip': result['rows'][0]['vip'] = 1
+                if mode == 'delivery': result['fields'] = [[k, '1' if k == 'od_send_cost' else v] for k, v in result['fields']]
+                return result
+            return renderer
+        for mode in ('pay', 'bulk', 'status', 'field', 'line', 'request', 'rowvip', 'delivery'):
+            s, d, g, source, objs = self.case()
+            with self.subTest(mode=mode), self.assertRaises(LoginError):
+                self.verify(s, d, g, source, objs, changed(mode))
             self.assertFalse(d.report['submission_ready'])
 
-    def test_group_rejects_other_recipient_mode_and_duplicate_item_before_amount_requests(self):
-        for change in ('address','name','phone','mode','duplicate'):
-            s,_,g,source,objects,_=multi_case()
-            if change in ('address','name','phone'): g['rows'][1]['recipient'][change]='다른 시험값'
-            if change=='mode': g['addressMode']='recent'
-            if change=='duplicate': g['rows'][1]['mapping']=g['rows'][0]['mapping'].copy()
-            with self.subTest(change=change), self.assertRaises(LoginError): prepare_eroum_group(s,g,source,objects)
-            s.read_amount.assert_not_called()
+    def test_display_money_formats(self):
+        screen = {'a': '1,234원', 'b': '-1,000원', 'c': '0원', 'd': '-0원', 'e': '1234', 'f': '1,23원'}
+        self.assertEqual(display_amount(screen, 'a'), 1234)
+        self.assertEqual(display_amount(screen, 'b', minus=True), 1000)
+        self.assertEqual(display_amount(screen, 'c', minus=True), 0)
+        for key, minus in (('d', True), ('e', False), ('f', False), ('b', False), ('x', False)):
+            with self.subTest(key=key), self.assertRaises(LoginError):
+                display_amount(screen, key, minus=minus)
 
-    def test_multiple_addresses_use_isolated_drafts_and_prepare_only_results(self):
-        session=Mock(origin='https://eroumcare.com',created_row=None)
-        session.cart_html='<form name="frmcartlist">장바구니가 비어 있습니다.</form>'
-        session.read_preparation.return_value=eroum_source()
-        session.catalog_object.return_value=product()
-        session.get_cart.return_value=CartSnapshot('eroum',[],[],True)
-        second=group(rows=[row(line=2,memo='')]); second['rows'][0]['recipient']['address']='시험로 2'
-        def ready(s,d,g,*args):
-            for key,value in dict(od_price='10',od_send_cost='3',od_installation_cost='0',od_send_cost2='0').items():
-                d.fields=replace(d.fields,key,value)
-            self.assertEqual(one(d.fields,'od_b_addr1'),g['rows'][0]['recipient']['address'])
-            d.report['submission_ready']=True
-        with patch('http_queue.verify_eroum',side_effect=ready), patch('sys.stdout',io.StringIO()) as output, patch('sys.stdin') as stdin:
-            run('eroum',[group(),second],{'ENABLE_B2B_HTTP_CART':'true','ENABLE_EROUM_HTTP_PREPARE':'true','EROUM_LOGIN_ID':'mock','EROUM_LOGIN_PASSWORD':'mock'},session_factory=lambda _:session)
-        report=json.loads(output.getvalue())
-        self.assertTrue(report['preparationReady']); self.assertFalse(report['submissionReady'])
-        self.assertEqual([r['settlePrice'] for r in report['details']],[13,13])
-        self.assertTrue(all(not r['submissionReady'] for r in report['details']))
-        session.login.assert_called_once(); stdin.readline.assert_not_called()
+    def test_quote_allowlist_includes_sales_discount_exact_shape_only(self):
+        class Session:
+            vendor, authenticated, origin, trace = 'eroum', True, 'https://eroumcare.com', []
+            class opener:
+                @staticmethod
+                def open(*args, **kwargs):
+                    raise AssertionError('네트워크 금지')
+        good = sales_discount_fields({'r0': {'it_id': PID, 'qty': 1, 'amount': 1, 'bulk': 0, 'orderable': '1', 'selected': '1'}})
+        bad = [('/shop/ajax.sales_discount.php', good[:-1]), ('/shop/ajax.sales_discount.php', good + [('lines[r0][extra]', '1')]),
+               ('/shop/ajax.sales_discount.php', [(k.replace('r0', 'r1'), v) for k, v in good]),
+               ('/shop/ordersendcost_new.php', [('address', 'x'), ('it_ids[]', PID)]),
+               ('/shop/ajax.simple_order.php', good), ('/shop/orderformupdate.php', good)]
+        for path, fields in bad:
+            with self.subTest(path=path, size=len(fields)), self.assertRaisesRegex(LoginError, '허용 목록'):
+                quote_request(Session, path, fields)
+        with self.assertRaisesRegex(AssertionError, '네트워크 금지'):
+            quote_request(Session, '/shop/ajax.sales_discount.php', good)
 
-    def test_eroum_submit_without_reference_confirmation_is_blocked_before_login(self):
-        factory=Mock()
-        with patch('sys.stdout',io.StringIO()):
-            run('eroum',[group()],{'ENABLE_B2B_HTTP_SUBMIT':'true','B2B_HTTP_SUBMIT_VENDORS':'eroum'},session_factory=factory,execution_mode='SUBMIT')
-        factory.assert_not_called()
-        sender=Mock()
-        with self.assertRaises(LoginError):
-            submit_prepared(Mock(vendor='eroum'),OrderDraft([],{}),authorized=True,
-                            environ={'ENABLE_B2B_HTTP_SUBMIT':'true','B2B_HTTP_SUBMIT_VENDORS':'eroum'},transport=sender)
-        sender.assert_not_called()
+    def test_screen_changed_reason_is_distinct_from_cart_reason(self):
+        text = safe_failure(ScreenChangedError('주문서 함수 소스 변경'), 'PREPARE_GROUP')
+        self.assertIn('[PREPARE_GROUP:SCREEN_CHANGED]', text)
+        self.assertIn('이로움 화면이 바뀌어 확인이 필요합니다', text)
+        self.assertNotIn('장바구니 확인', text)
+        self.assertIn('장바구니 확인', safe_failure(LoginError('빈 장바구니 미확인: 변경 없이 중단'), 'INITIAL_CART'))
 
-    def test_eroum_pacing_applies_to_every_transport_and_denies_submit_paths(self):
-        with patch('urllib.request.OpenerDirector.open',return_value='mock') as opened, \
-             patch('http_queue.time.monotonic',side_effect=[0,0.2,1]), patch('http_queue.time.sleep') as sleep:
-            session=QueueSession('eroum')
-            session.opener.open(urllib.request.Request(session.origin+'/bbs/login.php'))
-            session.opener.open(urllib.request.Request(session.origin+'/shop/cart.php'))
-            sleep.assert_called_once_with(0.8)
-            for path in ('/shop/orderformupdate.php','/shop/ajax.simple_order.php','/shop/itemcart.php',
-                         '/shop/cartupdate.php','/bbs/member_confirm.php','/shop/../shop/cart.php','/shop/%63art.php'):
-                with self.assertRaises(LoginError): session.opener.open(urllib.request.Request(session.origin+path))
-            self.assertEqual(opened.call_count,2)
-
-    def test_python_disabled_eroum_prepare_never_creates_session(self):
-        for flag in (None,'false','TRUE'):
-            factory=Mock()
-            env={'ENABLE_B2B_HTTP_CART':'true','EROUM_LOGIN_ID':'mock','EROUM_LOGIN_PASSWORD':'mock'}
-            if flag is not None: env['ENABLE_EROUM_HTTP_PREPARE']=flag
-            with patch('sys.stdout',io.StringIO()) as output:
-                run('eroum',[group()],env,session_factory=factory)
-            factory.assert_not_called(); self.assertIn('HOLD',output.getvalue())
+    def test_renderer_refuses_synthetic_source_with_screen_change_exit(self):
+        fields = ready_fields()
+        with self.assertRaises(ScreenChangedError):
+            render(order_page(), fields, obj=[product()], remote_source='합성')
+        module = Path(__file__).with_name('amount_renderer.mjs')
+        r = subprocess.run(['node', str(module)], input=json.dumps({'source': order_page(), 'fields': fields}), text=True,
+                           encoding='utf-8', capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (2, ''))
 
 
-if __name__=='__main__':
+REAL = real_source()
+ASSET = real_source('remote_area_quote.js')
+
+
+@unittest.skipUnless(REAL and ASSET, '로컬 12-30 저장본 없음(공개 저장소에는 업체 화면 원문을 두지 않는다)')
+class SavedScreenTests(unittest.TestCase):
+    """로컬 저장본으로 실제 원문 해시와 VM 계산을 확인한다."""
+
+    def real_case(self, rows=None, objs=None, **quotes):
+        rows = rows or [row()]
+        objs = objs or objects()
+        fields = form.build_fields(REAL, rows, objs, dict(rows[0]['recipient']))
+        draft = OrderDraft(fields, {'valid': True, 'address_mode': 'new', 'submission_ready': False})
+        draft.expected_fields = list(fields)
+        return FakeQuotes(remote_source=ASSET, **quotes), draft, group(rows), REAL, objs
+
+    def test_saved_source_matches_learned_hashes_and_entrypoints(self):
+        form.validate_source(REAL)
+        form.new_address_marker(form.order_form(REAL))
+        before, after = form.default_parts(form.order_form(REAL))
+        self.assertEqual([k for k, _ in before][-1], 'pen_type')
+        self.assertEqual([k for k, _ in after][0], 'od_b_name')
+
+    def test_saved_source_changes_are_screen_changes(self):
+        changes = [REAL.replace('function form_submit(form) {', 'function form_submit(form) {\n    window.x = 1;', 1),
+                   REAL.replace('</body>', "<script>$('#simple_order').on('submit', function(){});</script></body>", 1),
+                   REAL.replace('</body>', '<script src="/js/new_handler.js"></script></body>', 1),
+                   REAL.replace('HTMLFormElement.prototype.submit.call(form);', 'form.requestSubmit();', 1),
+                   REAL.replace('<template id="ofRowTemplate">', '<template id="ofRowTemplate"><input name="extra[]">', 1)]
+        for index, source in enumerate(changes):
+            with self.subTest(index=index), self.assertRaises(ScreenChangedError):
+                form.validate_source(source)
+
+    def test_saved_source_vm_amounts_match_independent_calculation(self):
+        s, d, g, source, objs = self.real_case()
+        with patch('http_amounts.remote_script_path', wraps=__import__('http_amounts').remote_script_path):
+            verify_eroum(s, d, g, source, objs)
+        self.assertTrue(d.report['submission_ready'])
+        self.assertEqual(d.report['amounts']['settlePrice'], 23300)
+
+    def test_saved_source_bulk_option_and_multiple_rows(self):
+        rows = [row(quantity=2), row(line=2, quantity=3, product_id=OPT_PID, option_id='회색', model='DA-006')]
+        objs = {PID: product(it_sale_cnt='2', it_sale_percent='9500'),
+                OPT_PID: product(OPT_PID, options=[option(io_price='500')], it_sale_cnt='3', it_sale_percent='9000', ca_id2='70_0b')}
+        s, d, g, source, objs = self.real_case(rows, objs)
+        verify_eroum(s, d, g, source, objs)
+        self.assertEqual(values(d.fields, 'ct_price[]'), ['19000', '28500'])
+        self.assertEqual(d.report['amounts']['bulkDiscount'], 1000 + 3000)
+        self.assertEqual(d.report['amounts']['settlePrice'], 19000 + 28500 + 3300)
+        send_cost = [c for c in s.calls if c[0] == '/shop/ajax.od_send_cost.php'][0][1]
+        self.assertIn(('ca_id22[]', '70_0b'), send_cost)
+        self.assertIn(('it_line_price[]', '28500'), send_cost)
+
+    def test_saved_source_vip_and_failed_lookup(self):
+        s, d, g, source, objs = self.real_case(vips=[700])
+        with self.assertRaisesRegex(LoginError, '우대할인'):
+            verify_eroum(s, d, g, source, objs)
+        self.assertEqual(d.report['amounts']['settlePrice'], 23300 - 700)
+        s, d, g, source, objs = self.real_case(vips={'result': 'fail'})
+        with self.assertRaisesRegex(LoginError, '우대할인 조회'):
+            verify_eroum(s, d, g, source, objs)
+
+    def test_saved_source_with_changed_calculation_is_screen_change(self):
+        changed = REAL.replace('ct_price = Math.min(', 'ct_price = Math.max(', 1)
+        s, d, g, _, objs = self.real_case()
+        with patch('eroum_order_form.validate_source'), self.assertRaises(ScreenChangedError):
+            verify_eroum(s, d, g, changed, objs)
+
+
+if __name__ == '__main__':
     unittest.main()

@@ -10,10 +10,9 @@ import time
 import re
 import urllib.parse
 
-from http_cart import (CartRow, Document, OrderDraft, build_order_draft, controls,
-                       one, parse_cart, replace, serialize, values)
-from http_login_draft import LoginError, StopSignalError, LoginTransportError, persist_login_stop
-from http_preparation import PreparationSession, eroum_product_fields
+from http_cart import OrderDraft, build_order_draft, one, parse_cart, replace, values
+from http_login_draft import LoginError, ScreenChangedError, StopSignalError, LoginTransportError, persist_login_stop
+from http_preparation import PreparationSession
 from http_submission import submit_prepared, submit_vendor_allowed
 from http_amounts import quote_request, verify_eroum, verify_bofeel
 from bofeel_products import product_fields
@@ -67,12 +66,9 @@ class QueueSession(PreparationSession):
             allowed = {('GET', path) for path in ('/bbs/login.php', '/', '/shop/cart.php',
                        '/shop/simple_order.php', '/shop/orderinquiry.php', '/js/remote_area_quote.js')}
             allowed |= {('POST', path) for path in ('/bbs/login_check.php', '/shop/ajax.get_item.php',
-                        '/shop/ajax.od_send_cost.php', '/shop/ajax.installation_cost.php', '/shop/ordersendcost_new.php',
-                        '/shop/ajax.remote_area_quote.php')}
-            # 고정 시험 상품의 장바구니 조작은 시험 실행기가 명시했을 때만 허용한다.
-            # CartSession은 여기서도 상품·선택 행·mode를 별도로 검사한다.
-            if trial_cart:
-                allowed |= {('GET', '/shop/item.php'), ('POST', '/shop/itemcart.php'), ('POST', '/shop/cartupdate.php')}
+                        '/shop/ajax.od_send_cost.php', '/shop/ajax.installation_cost.php',
+                        '/shop/ajax.remote_area_quote.php', '/shop/ajax.sales_discount.php')}
+            # 12-30 새 화면에서는 장바구니를 바꾸지 않는다(이로움 장바구니 변경 경로는 http_cart에서 막는다).
             if submit_mode and not trial_cart:
                 allowed |= {('POST', '/shop/ajax.simple_order.php'), ('POST', '/shop/orderformupdate.php'),
                             ('GET', '/shop/orderinquiryview.php')}
@@ -217,6 +213,8 @@ class QueueSession(PreparationSession):
 
 
 def prepare_eroum_group(session, group, source, objects):
+    """12-30 새 간편 주문서: 신규 배송지 + 승인 상품 줄을 브라우저 전송 순서로 만들고 금액을 대조한다."""
+    from eroum_order_form import build_fields, submit_button_problem
     rows = group['rows']
     if not rows or len(rows) > 30 or group.get('addressMode') != 'new':
         raise LoginError('신규 배송지·승인 행 개수 미확인')
@@ -226,48 +224,31 @@ def prepare_eroum_group(session, group, source, objects):
     pairs = [(r['mapping']['productId'], r['mapping']['optionId']) for r in rows]
     if len(set(pairs)) != len(pairs):
         raise LoginError('중복 상품·옵션 행은 합산 확인 전 보류')
-    form = Document(source).form('simple_order')
-    defaults = serialize(form)
-    if any(k in {'it_id[]', 'io_id[]', 'ct_qty[]', 'prodMemo[]'} for k, _ in defaults):
-        raise LoginError('기존 주문서 상품이 있어 합치지 않음')
-    if not any(n.has_class('ad_sel_addr') and n.attrs.get('data-value') == 'new' and n.text() == '신규 배송지' for n in form.all()):
-        raise LoginError('신규 배송지 표지 없음')
-    product_fields = []
     quantities = {}
-    for row in group['rows']:
+    for row in rows:
         key = row['mapping']['productId']
         quantities[key] = quantities.get(key, 0) + row['quantity']
     for key, quantity in quantities.items():
         maximum = str(objects[key].get('it_buy_max_qty', ''))
         if not maximum.isdigit() or (int(maximum) > 0 and quantity > int(maximum)):
             raise LoginError('배송지 묶음의 상품별 최대 수량 초과 또는 미확인')
-    for row in group['rows']:
+    for row in rows:
         check_mapping('eroum', row)
-        obj = objects[row['mapping']['productId']]
-        check_sole_site_option(row, obj)
-        product_fields += eroum_product_fields(source, obj, product_id=row['mapping']['productId'],
-            quantity=row['quantity'], memo=row['recipient']['memo'], option_id=row['mapping']['optionId'])
-    recipient = group['rows'][0]['recipient'].copy()
+        check_sole_site_option(row, objects[row['mapping']['productId']])
+    recipient = rows[0]['recipient'].copy()
     # 행별 비고는 prodMemo[]에 그대로 넣는다. 다른 비고를 합성해 배송 메모에 넣지 않는다.
-    if any(row['recipient']['memo'] != recipient['memo'] for row in group['rows']):
+    if any(row['recipient']['memo'] != recipient['memo'] for row in rows):
         recipient['memo'] = ''
-    mapping = {'od_b_name': 'name', 'od_b_tel': 'phone', 'od_b_hp': 'phone', 'od_b_zip': 'postcode',
-               'od_b_addr1': 'address', 'od_b_addr2': 'detail', 'od_memo': 'memo'}
-    names = {n.attrs['name'] for n in controls(form)}
-    if not set(mapping) <= names:
-        raise LoginError('배송지 필드 누락')
-    if urllib.parse.urljoin(session.origin + '/shop/simple_order.php', form.attrs.get('action', '')) != session.origin + '/shop/orderformupdate.php':
-        raise LoginError('주문서 action 변경')
-    fields = defaults + product_fields
-    for key, source_key in mapping.items():
-        fields = replace(fields, key, recipient[source_key])
-    # 회원 기본 주소의 지번/추가 주소가 혼합되지 않게 비운다. 배송지 저장은 수행하지 않는다.
-    fields = replace(fields, 'od_b_addr_jibeon', '')
+    fields = build_fields(source, rows, objects, recipient)
+    problem = submit_button_problem(source, fields)
+    if problem:
+        raise LoginError('주문하기 버튼 검사 미통과: ' + problem)
     report = {'valid': True, 'address_mode': 'new', 'submission_allowed': False,
               'submission_ready': False, 'totals_recalculated': False}
     draft = OrderDraft(fields, report)
     draft.eroum_source = source
     draft.eroum_product_name = str(objects[rows[0]['mapping']['productId']].get('it_name', '')).strip()
+    draft.eroum_objects = {r['mapping']['productId']: objects[r['mapping']['productId']] for r in rows}
     draft.expected_fields = copy.deepcopy(fields)
     try:
         verify_eroum(session, draft, group, source, objects)
@@ -379,14 +360,12 @@ def prepare_bofeel_group(session, group, *, retain_for_submit=False):
 def draft_amounts(draft, vendor='bofeel'):
     """주문서 초안의 결제금액·배송비. 값이 정확히 하나씩이고 숫자일 때만 돌려준다."""
     if vendor == 'eroum':
-        if isinstance(draft.report.get('amounts'), dict):
-            return draft.report['amounts'].copy()
-        amounts = [values(draft.fields, key) for key in ('od_price', 'od_send_cost', 'od_installation_cost', 'od_send_cost2')]
-        if any(len(v) != 1 or not re.fullmatch(r'\d{1,15}', v[0]) for v in amounts):
+        # 금액 검증이 확인한 값만 쓴다. 승인 대조 키는 4개로 고정한다(묶음할인 등은 사유 문구로만 보인다).
+        amounts = draft.report.get('amounts')
+        keys = ('settlePrice', 'deliveryCharge', 'installationCharge', 'remoteAreaCharge')
+        if not isinstance(amounts, dict) or any(type(amounts.get(k)) is not int or amounts[k] < 0 for k in keys):
             return None
-        product, delivery, installation, extra = (int(v[0]) for v in amounts)
-        return {'settlePrice': product + delivery + installation + extra, 'deliveryCharge': delivery + extra,
-                'installationCharge': installation, 'remoteAreaCharge': extra}
+        return {k: amounts[k] for k in keys}
     settle, delivery = values(draft.fields, 'settlePrice'), values(draft.fields, 'totalDeliveryCharge')
     if len(settle) != 1 or len(delivery) != 1 or not re.fullmatch(r'\d{1,15}', settle[0]) or not re.fullmatch(r'\d{1,15}', delivery[0]):
         return None
@@ -410,20 +389,37 @@ def check_approved_amount(draft, approved, vendor='bofeel'):
         raise LoginError('승인 금액과 주문서 금액 불일치')
 
 
+def eroum_ready_text(draft, amounts):
+    """READY 사유. 묶음할인은 줄 금액과 결제금액에 이미 반영된 값이다(할인 뒤 결제금액이 승인 금액)."""
+    report = draft.report.get('amounts') or {}
+    bulk = report.get('bulkDiscount') if type(report.get('bulkDiscount')) is int else 0
+    text = (f" 결제: 월 마감 정산, 결제금액 {amounts['settlePrice']}원(할인 반영), 배송비 {amounts['deliveryCharge']}원, "
+            f"설치비 {amounts['installationCharge']}원, 도서산간비 {amounts['remoteAreaCharge']}원.")
+    if bulk:
+        text += f" 묶음할인 {bulk}원 적용(상품금액 {report.get('listPrice')}원)."
+    return text
+
+
 def emit(value):
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
+SCREEN_CHANGED_NOTICE = '이로움 화면이 바뀌어 확인이 필요합니다. 자동으로 주문하지 않았습니다.'
+
+
 def safe_failure(error, stage):
     # 예외 원문은 HTML·고객정보를 포함할 수 있어 고정 코드만 공개한다.
-    kind = 'StopSignalError' if isinstance(error, StopSignalError) else 'LoginError' if isinstance(error, LoginError) else 'InternalError'
+    kind = ('StopSignalError' if isinstance(error, StopSignalError) else 'SCREEN_CHANGED' if isinstance(error, ScreenChangedError)
+            else 'LoginError' if isinstance(error, LoginError) else 'InternalError')
     code = 'EMPTY_CART_UNVERIFIED' if isinstance(error, LoginError) and str(error) == '빈 장바구니 미확인: 변경 없이 중단' else kind
     # LoginError 문구는 모두 코드에 고정된 문장이라(동적 값 없음) 운영 진단용으로 덧붙인다.
     detail = ''
-    if isinstance(error, LoginError) and code == 'LoginError':
+    if isinstance(error, LoginError) and code in ('LoginError', 'SCREEN_CHANGED'):
         message = str(error)
         if message and len(message) <= 60 and not any(ch.isdigit() for ch in message) and '@' not in message:
             detail = f' ({message})'
+    if code == 'SCREEN_CHANGED':
+        return f'HTTP 준비 중단 [{stage}:{code}]{detail}. {SCREEN_CHANGED_NOTICE}'
     return f'HTTP 준비 중단 [{stage}:{code}]{detail}. 자동 재시도 없이 장바구니 확인이 필요합니다.'
 
 
@@ -512,6 +508,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
             source = session.read_preparation('/shop/simple_order.php')
             if '로그아웃' not in source:
                 raise LoginError('주문서 로그인 상태 미확인')
+            from eroum_order_form import validate_source
+            validate_source(source)
             for group in groups:
                 for row in group['rows']:
                     check_mapping(vendor, row)
@@ -549,7 +547,7 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                         'reason': 'HTTP 금액·배송비·결제·동의·신규 배송지 대조 완료. 실제 제출 잠금은 별도입니다.' +
                                   (f" 결제금액 {one(draft.fields, 'settlePrice')}원, 배송비 {one(draft.fields, 'totalDeliveryCharge')}원."
                                    if vendor == 'bofeel' and len(values(draft.fields, 'settlePrice')) == len(values(draft.fields, 'totalDeliveryCharge')) == 1 and re.fullmatch(r'\d+', one(draft.fields, 'settlePrice')) and re.fullmatch(r'\d+', one(draft.fields, 'totalDeliveryCharge')) else
-                                   f" 결제: 월 마감 정산, 설치비 {amounts['installationCharge']}원, 도서산간비 {amounts['remoteAreaCharge']}원." if vendor == 'eroum' and amounts else '')})
+                                   eroum_ready_text(draft, amounts) if vendor == 'eroum' and amounts else '')})
             except Exception as error:
                 interrupted = True
                 stop_requested = isinstance(error, StopSignalError)
@@ -563,7 +561,9 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                                         **(current_amounts if pending_index == index and current_amounts else {}),
                                         'reason': ((current_reason if isinstance(current_reason, str) and current_reason
                                                     else safe_failure(error, 'PREPARE_GROUP')) if pending_index == index else
-                                                   '앞 묶음 실패로 준비하지 않음. 장바구니 확인 후 다시 준비해야 합니다.')})
+                                                   ('앞 묶음에서 ' + SCREEN_CHANGED_NOTICE if isinstance(error, ScreenChangedError) or
+                                                    (isinstance(current_reason, str) and SCREEN_CHANGED_NOTICE in current_reason)
+                                                    else '앞 묶음 실패로 준비하지 않음. 장바구니 확인 후 다시 준비해야 합니다.'))})
                 break
         if vendor == 'eroum' and not interrupted:
             session.get_cart().require_empty()

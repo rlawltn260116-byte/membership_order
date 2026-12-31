@@ -8,32 +8,9 @@ from unittest.mock import Mock, patch
 
 from http_cart import OrderDraft, CartRow, build_order_draft, replace, values, one
 from http_login_draft import LoginError
-from http_preparation import eroum_product_fields
-from http_amounts import (money, mark_verified, quote_request, validate_amount_snapshot,
-                          verify_eroum, verify_bofeel, render)
+from http_amounts import money, quote_request, verify_bofeel, render
 from http_submission import submit_prepared
-from test_http_queue import group, product, eroum_source, prepare_eroum_group
-
-
-def eroum_case():
-    g = group(rows=None); obj = product(); source = eroum_source()
-    with patch('http_queue.verify_eroum'):
-        draft = prepare_eroum_group(Mock(origin='https://eroumcare.com'), g, source, {obj['it_id']:obj})
-    for k,v in {'pen_type':'0','od_delivery_type':'delivery1','od_cp_price':'0','od_price':'0','org_od_price':'0',
-                'od_send_cost':'0','od_send_cost2':'0','od_installation_cost':'0'}.items():
-        draft.fields = replace(draft.fields,k,v)
-    request = [
-        {'path':'./ajax.od_send_cost.php','data':{'it_id':[obj['it_id']],'qty':[1],'it_price':[10],'it_line_price':[10],
-            'io_id':[''],'ca_id22':[''],'ca_id_raw':[''],'ca_id2_raw':[''],'ca_id3_raw':['']}},
-        {'path':'./ajax.installation_cost.php','data':{'it_ids':[obj['it_id']],'ct_qtys':[1]}},
-    ]
-    final = list(draft.fields)
-    for k,v in {'od_price':'10','org_od_price':'10','od_send_cost':'2','od_installation_cost':'3'}.items():
-        final = replace(final,k,v)
-    rendered = [{'fields':list(draft.fields),'requests':request},
-        {'fields':final,'requests':request,'display':{'#order_price':'10','#delivery_price':'2','#add_installation_price':'3','#total_price':'15'}}]
-    session = Mock(read_amount=Mock(side_effect=[2,3,0]))
-    return session,draft,g,source,{obj['it_id']:obj},rendered
+from test_http_queue import group
 
 
 def bofeel_case():
@@ -70,38 +47,6 @@ class AmountTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(LoginError): money(value)
         self.assertEqual(money('10.00'),10)
         self.assertEqual(money('',empty=True),0)
-
-    def test_eroum_server_screen_and_draft_match_then_snapshot_is_bound(self):
-        s,d,g,source,objects,renders = eroum_case()
-        with patch('http_amounts.render',side_effect=renders): verify_eroum(s,d,g,source,objects)
-        self.assertTrue(d.report['submission_ready'])
-        self.assertEqual(s.read_amount.call_count,3)
-        self.assertEqual(one(d.fields,'od_price'),'10')
-        validate_amount_snapshot(d)
-        d.fields = replace(d.fields,'od_send_cost','9')
-        with self.assertRaises(LoginError): validate_amount_snapshot(d)
-
-    def test_eroum_wrong_product_option_quantity_recipient_payment_and_expected_price_hold_before_quotes(self):
-        for key,value in [('it_id[]','other'),('io_id[]','색상'),('ct_qty[]','2'),('od_b_addr1','다른 주소'),
-                          ('od_settle_case','신용카드'),('od_delivery_type','delivery2'),('od_cp_price','1')]:
-            s,d,g,source,objects,renders=eroum_case(); d.fields=replace(d.fields,key,value)
-            with self.subTest(key=key),patch('http_amounts.render',side_effect=renders),self.assertRaises(LoginError): verify_eroum(s,d,g,source,objects)
-            s.read_amount.assert_not_called()
-        s,d,g,source,objects,renders=eroum_case();g['rows'][0]['expectedPrice']='11'
-        with self.assertRaises(LoginError): verify_eroum(s,d,g,source,objects)
-        s.read_amount.assert_not_called()
-
-    def test_eroum_changed_server_total_and_additional_shipping_hold(self):
-        for mode in ('screen','hidden','quote','area','line','request'):
-            s,d,g,source,objects,renders=eroum_case()
-            if mode=='screen': renders[1]['display']['#total_price']='99'
-            if mode=='hidden': renders[1]['fields']=replace(renders[1]['fields'],'od_send_cost','99')
-            if mode=='quote': s.read_amount.side_effect=[-1,3,0]
-            if mode=='area': s.read_amount.side_effect=[2,3,1]
-            if mode=='line': renders[0]['fields']=replace(renders[0]['fields'],'ct_price[]','9')
-            if mode=='request': renders[0]['requests'][0]['data']['qty']=[9]
-            with self.subTest(mode=mode),patch('http_amounts.render',side_effect=renders),self.assertRaises(LoginError): verify_eroum(s,d,g,source,objects)
-            self.assertFalse(d.report.get('submission_ready',False))
 
     def test_bofeel_live_shape_consent_without_name_bank_and_new_area_price(self):
         s,d,g,source,rendered=bofeel_case()
@@ -199,16 +144,6 @@ class AmountTests(unittest.TestCase):
         self.assertIn('HOLD',str(error.exception))
         self.assertNotIn('민감 원문',str(error.exception))
 
-    def test_eroum_renderer_cannot_change_protected_fields_in_either_pass(self):
-        for phase in (0,1):
-            for key in ('it_id[]','io_id[]','ct_qty[]','od_b_addr1','od_settle_case','pen_type'):
-                s,d,g,source,objects,renders=eroum_case()
-                renders[phase]['fields']=replace(renders[phase]['fields'],key,'변조')
-                with self.subTest(phase=phase,key=key),patch('http_amounts.render',side_effect=renders),self.assertRaises(LoginError):
-                    verify_eroum(s,d,g,source,objects)
-                self.assertFalse(d.report['submission_ready'])
-                if phase==0:s.read_amount.assert_not_called()
-
     def test_bofeel_renderer_cannot_change_address_payment_binding_consent_or_area(self):
         for key in ('cartSno[]','receiverAddress','shipping','settleKind','bankAccount','termAgree_orderCheck','deliveryAreaCharge'):
             s,d,g,source,rendered=bofeel_case()
@@ -219,14 +154,6 @@ class AmountTests(unittest.TestCase):
             with self.subTest(key=key),patch('http_amounts.render',side_effect=changed),self.assertRaises(LoginError):
                 verify_bofeel(s,d,g,source)
             self.assertFalse(d.report['submission_ready'])
-
-    def test_eroum_coupon_ids_and_discount_amount_hold_before_quote_or_render(self):
-        for key in ('cp_id[]','od_cp_id','sc_cp_id','dc_id','cp_price[]'):
-            for value in ('coupon-id','1','00'):
-                s,d,g,source,objects,renders=eroum_case();d.fields=replace(d.fields,key,value)
-                with self.subTest(key=key,value=value),patch('http_amounts.render') as renderer,self.assertRaises(LoginError):
-                    verify_eroum(s,d,g,source,objects)
-                renderer.assert_not_called();s.read_amount.assert_not_called()
 
 
 if __name__=='__main__': unittest.main()
