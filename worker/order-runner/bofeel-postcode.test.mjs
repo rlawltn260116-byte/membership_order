@@ -191,3 +191,24 @@ test('중복 이름을 빼도 필수 나머지 주소와 중복 방지 키는 �
   const [empty] = planOrders(input('서울특별시 모의구 가상로 100-2(모의동)', found)).rows;
   assert.deepEqual([empty.status, empty.recipient.detail], ['READY', '-']);
 });
+
+test('숫자 사이 점·가운데 점 표기 차이는 같은 도로로 보고 315대로는 다른 도로로 HOLD한다 (12-31)', async () => {
+  const { resolveEroumPostcode } = await import('./bofeel-postcode.mjs');
+  const address = '경상남도 모의시 모의합포구 3.15대로 210';
+  const official = (road) => response(item(`경상남도 모의시 모의합포구 ${road} 210(가상동)`, '경상남도 모의시 모의합포구 가상동 4-11', '00000'));
+  assert.equal(bofeelPostcodeKeyword(address), '경상남도 모의시 모의합포구 3.15대로 210');
+  for (const road of ['3·15대로', '3.15대로', '3\u318D15대로', '3\u202715대로', '3\u30FB15대로', '3\uFF6515대로']) {
+    const result = resolveBofeelPostcode(address, official(road));
+    assert.equal(result.decision, 'USE', road);
+    assert.equal(result.postcode, '00000', road);
+    assert.equal(resolveEroumPostcode(address, official(road)).roadAddress, `경상남도 모의시 모의합포구 ${road} 210(가상동)`, road);
+  }
+  assert.equal(resolveBofeelPostcode('경상남도 모의시 모의합포구 3·15대로 210', official('3.15대로')).decision, 'USE');
+  assert.equal(resolveBofeelPostcode('경상남도 모의시 모의합포구 315대로 210', official('3·15대로')).decision, 'HOLD');
+  assert.equal(resolveBofeelPostcode(address, official('315대로')).decision, 'HOLD');
+  assert.equal(resolveBofeelPostcode('경상남도 모의시 모의합포구 3.15대로 211', official('3·15대로')).decision, 'HOLD');
+  assert.equal(resolveBofeelPostcode('경상남도 모의시 모의합포구 3.15대로 210', response(
+    item('경상남도 모의시 모의합포구 3·15대로 210', '', '00000'), item('경상남도 모의시 모의합포구 315대로 210', '', '00001'))).decision, 'USE');
+  assert.equal(resolveBofeelPostcode(address, response(
+    item('경상남도 모의시 모의합포구 3·15대로 210', '', '00000'), item('경상남도 모의시 모의합포구 3.15대로 210', '', '00001'))).decision, 'HOLD');
+});

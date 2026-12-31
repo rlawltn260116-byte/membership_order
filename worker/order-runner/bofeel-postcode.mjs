@@ -14,12 +14,15 @@ export const provinceAliases = Object.freeze({
 const clean = value => typeof value === 'string' ? value.normalize('NFC').replace(/\s+/g, ' ').trim() : '';
 const region = name => Object.hasOwn(provinceAliases, name) ? provinceAliases[name] : name;
 const hold = reason => ({ decision: 'HOLD', reason: `우편번호 보류: ${reason}`, postcode: '', roadAddress: '', detail: '' });
+// 숫자 사이의 점·가운데 점 계열은 '3.15대로'와 '3·15대로'(공식 표기)를 같은 도로로 맞춘다. '315대로'는 그대로 달라야 한다(12-31).
+const digitSeparator = /(\d)[.\u00B7\u318D\u2027\u30FB\uFF65](?=\d)/g;
+const locationKey = name => name.replace(digitSeparator, '$1\u00B7');
 
 function splitAddress(address, kind) {
   const tokens = clean(address).split(' ');
   for (let i = 1; i < tokens.length - 1; i++) {
     const location = tokens[i];
-    if (!(kind === 'road' ? /^[가-힣A-Za-z0-9.·]+(?:로|길)$/ : /^[가-힣A-Za-z0-9.·]+(?:동|리)$/).test(location)) continue;
+    if (!(kind === 'road' ? /^[가-힣A-Za-z0-9.·\u318D\u2027\u30FB\uFF65]+(?:로|길)$/ : /^[가-힣A-Za-z0-9.·\u318D\u2027\u30FB\uFF65]+(?:동|리)$/).test(location)) continue;
     // 지번의 산 표시는 본번·부번과 별도로 정확히 대조한다.
     const mountain = kind === 'ground' && (tokens[i + 1] === '산' || tokens[i + 1].startsWith('산'));
     const offset = mountain && tokens[i + 1] === '산' ? 2 : 1;
@@ -33,14 +36,14 @@ function splitAddress(address, kind) {
     head[0] = region(head[0]);
     if (head.length < 2 && head[0] !== '세종') continue;
     if (![Number(number[1]), Number(number[2] || 0)].every(Number.isSafeInteger)) continue;
-    return { kind, province, head, location, main: Number(number[1]), sub: Number(number[2] || 0), mountain,
+    return { kind, province, head, location, locationKey: locationKey(location), main: Number(number[1]), sub: Number(number[2] || 0), mountain,
       detail: clean([number[3], ...tokens.slice(i + offset + 1)].join(' ')).replace(/^[, ]+/, '') };
   }
   return null;
 }
 
 const same = (left, right) => left && right && JSON.stringify(left.head) === JSON.stringify(right.head) &&
-  left.location === right.location && left.main === right.main && left.sub === right.sub && left.mountain === right.mountain;
+  left.locationKey === right.locationKey && left.main === right.main && left.sub === right.sub && left.mountain === right.mountain;
 const baseOnly = parsed => parsed && (!parsed.detail || /^\([^()]*\)$/.test(parsed.detail));
 
 // 보필몰 검색은 '전북'처럼 줄인 이름으로는 결과가 없는 경우가 있어 검색어에는 정식 이름을 쓴다.
