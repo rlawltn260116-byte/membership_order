@@ -77,7 +77,7 @@ function ledgerStore() {
 // 제출 자식 모의: 묶음마다 별도 호출(별도 프로세스)이며 onPrepared가 원장·잠금 뒤 전송을 한 번 부른다.
 function submitVendor(calls, states, { sent = [] } = {}) {
   return async (vendor, groups, options) => {
-    assert.equal(vendor, 'eroum'); assert.equal(options.submitMode, true); assert.equal(groups.length, 1); assert.equal(groups[0].rows.length, 1);
+    assert.equal(vendor, 'eroum'); assert.equal(options.submitMode, true); assert.equal(groups.length, 1); assert(groups[0].rows.length >= 1 && groups[0].rows.length <= 30);
     const index = calls.length; calls.push(groups);
     const prepared = { submissionReady: true, sourceKeys: groups[0].rows.map(r => r.sourceKey),
       details: groups[0].rows.map(r => ({ lineNo: r.lineNo, status: 'READY', vendor: 'eroum', orderGroup: 1, ...amount })) };
@@ -127,7 +127,7 @@ test('합성 5행 준비는 한 번의 준비 프로세스(로그인 1회)에 5�
   assert.equal(eroumDestinationProblem(screenJob), null); assert.equal(approvalAmountProblem(screenJob), null);
 });
 
-test('PREPARE 브리지는 배송지마다 한 행이면 여러 묶음도 확정 가능으로 받고 같은 배송지 2행이면 받지 않는다', async () => {
+test('PREPARE 브리지는 배송지마다 상품 1~30행이면 여러 묶음도 확정 가능으로 받고 30행을 넘으면 받지 않는다', async () => {
   const run = async groups => {
     const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); const commands = [];
     child.stdin = new Writable({ write(chunk, _, done) { const command = JSON.parse(chunk); commands.push(command); queueMicrotask(() => {
@@ -139,7 +139,9 @@ test('PREPARE 브리지는 배송지마다 한 행이면 여러 묶음도 확정
     return result;
   };
   assert.equal((await run([1, 2, 3, 4, 5].map(n => ({ rows: [{ lineNo: n }] })))).submissionReady, true);
-  assert.equal((await run([{ rows: [{ lineNo: 1 }, { lineNo: 2 }] }, { rows: [{ lineNo: 3 }] }])).submissionReady, false);
+  assert.equal((await run([{ rows: [{ lineNo: 1 }, { lineNo: 2 }] }, { rows: [{ lineNo: 3 }] }])).submissionReady, true);
+  assert.equal((await run([{ rows: Array.from({ length: 31 }, (_, i) => ({ lineNo: i + 1 })) }])).submissionReady, false);
+  assert.equal((await run([{ rows: Array.from({ length: 20 }, (_, i) => ({ lineNo: i + 1 })) }, { rows: Array.from({ length: 11 }, (_, i) => ({ lineNo: i + 21 })) }])).submissionReady, false);
 });
 
 test('준비→승인→제출: 5묶음을 묶음마다 별도 프로세스로 원장 예약·행 잠금 뒤 한 번씩 보내 5건 모두 접수한다', async () => {
@@ -268,15 +270,22 @@ test('이로움 주소 변환은 시·도 원문 표기를 유지하고 괄호 �
   assert.equal(bofeelPostcodeKeyword('광주광역시 모의구 가상로 20(가상동) 합성인 01000000000'), '광주광역시 모의구 가상로 20');
 });
 
-test('같은 배송지 상품 2행·다른 업체 혼합·설치비·도서산간비는 계속 HOLD, 수량 2개 한 행은 허용한다', async () => {
+test('같은 배송지 같은 상품·옵션 2행·다른 업체 혼합·설치비·도서산간비는 계속 HOLD, 다른 상품 2행과 수량 2개는 허용한다', async () => {
+  // 12-31: 같은 배송지의 다른 상품 2행은 한 묶음으로 확정할 수 있다.
   const twoRows = sheetJob([SHEET[0], { ...SHEET[0], lineNo: 7, productName: '성인용보행기 Handy' }].map(r => ({ ...r, zipcode: '00001' })));
-  assert.equal(eroumScopeProblem(twoRows), EROUM_SCOPE_REASON);
-  const calls = [];
-  const prepared = await prepareHttpJob(twoRows, { env, runVendor: readyVendor(calls) });
-  assert.equal(prepared.canSubmit, false);
-  const signed = approvedJob(prepared, twoRows.rows);
+  assert.equal(eroumScopeProblem(twoRows), null);
+  assert.equal(planOrders(twoRows).groups.length, 1);
+  const prepared = await prepareHttpJob(twoRows, { env, runVendor: readyVendor([]) });
+  assert.equal(prepared.canSubmit, true);
+  assert.equal(eroumDestinationProblem({ ...twoRows, report: { details: prepared.details } }), null);
+  // 같은 상품·옵션이 같은 배송지에 두 행이면 사이트 화면도 막고 상세에서 구분할 수 없어 계속 보류한다.
+  const duplicate = sheetJob([SHEET[0], { ...SHEET[0], lineNo: 7, memo: '다른 비고' }].map(r => ({ ...r, zipcode: '00001' })));
+  assert.equal(eroumScopeProblem(duplicate), EROUM_SCOPE_REASON);
+  const held = await prepareHttpJob(duplicate, { env, runVendor: readyVendor([]) });
+  assert.equal(held.canSubmit, false);
+  const signed = approvedJob(held, duplicate.rows);
   assert.equal(submissionProblem(signed, env), EROUM_SCOPE_REASON);
-  assert(eroumDestinationProblem({ ...twoRows, report: { details: prepared.details } }));
+  assert(eroumDestinationProblem({ ...duplicate, report: { details: held.details } }));
   const mixed = sheetJob([{ ...SHEET[0], zipcode: '00001' }, { ...SHEET[1], zipcode: '00002', sourceSystem: '보필', productName: 'BFSH10' }]);
   assert.equal(eroumScopeProblem(mixed), EROUM_SCOPE_REASON);
   const quantity = sheetJob([{ ...SHEET[3], zipcode: '00004' }]);
@@ -295,9 +304,108 @@ test('같은 배송지 상품 2행·다른 업체 혼합·설치비·도서산�
 
 test('운영 화면 검사는 묶음 번호가 없거나 겹치거나 행 수와 다르면 막는다', () => {
   const base = sheetJob(SHEET.map(r => ({ ...r, zipcode: '00001' })));
-  const details = SHEET.map((r, i) => ({ lineNo: r.lineNo, status: 'READY', orderGroup: i + 1, ...amount }));
+  const details = SHEET.map((r, i) => ({ lineNo: r.lineNo, status: 'READY', orderGroup: i + 1, productId: 'PRO-' + i, optionName: '기본 옵션', ...amount }));
   assert.equal(eroumDestinationProblem({ ...base, report: { details } }), null);
   for (const broken of [details.slice(1), details.map((d, i) => i === 1 ? { ...d, orderGroup: 1 } : d),
-    details.map((d, i) => i === 1 ? { ...d, orderGroup: undefined } : d), details.map((d, i) => i === 1 ? { ...d, lineNo: 2 } : d)])
+    details.map((d, i) => i === 1 ? { ...d, orderGroup: undefined } : d), details.map((d, i) => i === 1 ? { ...d, lineNo: 2 } : d),
+    details.map((d, i) => i === 4 ? { ...d, orderGroup: 7 } : d), details.map((d, i) => i === 1 ? { ...d, productId: undefined } : d)])
     assert(eroumDestinationProblem({ ...base, report: { details: broken } }));
+  // 12-31 같은 배송지 여러 상품: 같은 묶음 번호는 원본 배송지 칸이 같은 행끼리만, 같은 상품·옵션은 한 행만 허용한다.
+  const same = sheetJob([SHEET[0], { ...SHEET[0], lineNo: 7, productName: '성인용보행기 Handy' }, SHEET[1]].map(r => ({ ...r, zipcode: '00001' })));
+  const grouped = [{ lineNo: 2, orderGroup: 1, productId: 'A', optionName: '오렌지' }, { lineNo: 7, orderGroup: 1, productId: 'B', optionName: '기본 옵션' },
+    { lineNo: 3, orderGroup: 2, productId: 'A', optionName: '오렌지' }].map(d => ({ ...d, status: 'READY', ...amount }));
+  assert.equal(eroumDestinationProblem({ ...same, report: { details: grouped } }), null);
+  for (const broken of [grouped.map(d => d.lineNo === 7 ? { ...d, productId: 'A', optionName: '오렌지' } : d),
+    grouped.map(d => d.lineNo === 3 ? { ...d, orderGroup: 1 } : d), grouped.map(d => d.lineNo === 7 ? { ...d, orderGroup: 2 } : d)])
+    assert(eroumDestinationProblem({ ...same, report: { details: broken } }));
+});
+
+// 12-31 한 배송지 여러 상품: 배송지 B에 상품 3행(옵션 없는 상품·옵션 있는 상품 포함), A·C는 1행.
+const MULTI = [
+  { ...SHEET[0], zipcode: '00001' },
+  { ...SHEET[1], zipcode: '00002', productName: 'SPORTY', memo: '문 앞' },
+  { ...SHEET[1], lineNo: 7, zipcode: '00002', productName: '성인용보행기 Handy', memo: '직접 전달' },
+  { ...SHEET[1], lineNo: 8, zipcode: '00002', productName: 'DA-006 / 회색', memo: '' },
+  { ...SHEET[2], zipcode: '00003' },
+];
+function multiStore() {
+  const used = new Set(), locks = new Set(), saved = {}, events = [];
+  return { saved, events,
+    reserveLedger: async (requestId, keys) => { const list = [requestId, ...[].concat(keys)]; events.push(['예약', requestId, [].concat(keys).length]);
+      if (list.some(key => used.has(key))) return false; list.forEach(key => used.add(key)); return true; },
+    lockRow: async lineNo => { events.push(['잠금', lineNo]); if (locks.has(lineNo)) return false; locks.add(lineNo); return true; },
+    record: async (lineNo, value) => { events.push(['저장', lineNo, value.state]); saved[lineNo] = value; } };
+}
+async function prepareMulti(rows = MULTI) {
+  const calls = [];
+  const result = await prepareHttpJob(sheetJob(rows), { env, lookupPostcodes: () => assert.fail('우편번호 입력 행은 조회하지 않는다'), runVendor: readyVendor(calls) });
+  return { calls, result: { ...result, preparedRows: sheetJob(rows).rows }, job: sheetJob(rows) };
+}
+
+test('같은 배송지 상품 3행은 한 묶음으로 준비되고 묶음 금액은 행마다 같은 한 값이다(합산하지 않음)', async () => {
+  const { calls, result, job } = await prepareMulti();
+  assert.equal(eroumScopeProblem(job), null);
+  assert.deepEqual(calls[0].groups.map(g => g.rows.map(r => r.lineNo)), [[2], [3, 7, 8], [4]]);
+  assert.deepEqual(calls[0].groups[1].rows.map(r => r.recipient.memo), ['문 앞', '직접 전달', '']);
+  assert.equal(result.canSubmit, true);
+  assert.deepEqual(result.details.map(d => [d.lineNo, d.orderGroup]), [[2, 1], [3, 2], [4, 3], [7, 2], [8, 2]]);
+  const screen = { ...job, report: { details: result.details } };
+  assert.equal(eroumDestinationProblem(screen), null); assert.equal(approvalAmountProblem(screen), null);
+});
+
+test('여러 상품 묶음은 원장에 모든 행 키를 함께 예약하고 모든 행을 잠근 뒤 한 번 보내며 결과를 모든 행에 같게 기록한다', async () => {
+  const { result } = await prepareMulti();
+  const value = approvedJob(result, result.preparedRows);
+  assert.equal(submissionProblem(value, env), null);
+  const store = multiStore(), calls = [], sent = [], approved = [];
+  const states = [1, 2, 3].map(n => ({ state: 'SUBMITTED', orderNumber: `202612310000000${n}` }));
+  const runVendor = async (vendor, groups, options) => { approved.push(groups[0].approvedAmount); return submitVendor(calls, states, { sent })(vendor, groups, options); };
+  const out = await prepareHttpJob(value, { env, ...store, readSubmissions: async () => null, runVendor });
+  assert.deepEqual(calls.map(groups => groups[0].rows.map(r => r.lineNo)), [[2], [3, 7, 8], [4]]);
+  assert.deepEqual(sent, [0, 1, 2]);
+  // 승인 금액은 묶음 단위 한 값이다(행 3개라도 3배로 합산하지 않음).
+  assert(approved.every(a => a.settlePrice === amount.settlePrice && a.deliveryCharge === amount.deliveryCharge));
+  const reserve = store.events.filter(e => e[0] === '예약');
+  assert.deepEqual(reserve.map(e => [e[1], e[2]]), [['mock-request-multi-group-1', 1], ['mock-request-multi-group-2', 3], ['mock-request-multi-group-3', 1]]);
+  const second = store.events.slice(store.events.indexOf(reserve[1]), store.events.indexOf(reserve[2]));
+  assert.deepEqual(second.map(e => e.slice(0, 2)), [['예약', 'mock-request-multi-group-2'], ['잠금', 3], ['잠금', 7], ['잠금', 8], ['저장', 3], ['저장', 7], ['저장', 8]]);
+  assert.deepEqual([3, 7, 8].map(n => store.saved[n].orderNumber), Array(3).fill('2026123100000002'));
+  assert.equal(new Set([3, 7, 8].map(n => store.saved[n].submittedAt)).size, 1);
+  assert(out.details.every(d => d.submissionState === 'SUBMITTED'));
+});
+
+test('여러 상품 묶음이 UNKNOWN이면 그 묶음 모든 행이 UNKNOWN이고 다음 배송지는 보내지 않는다', async () => {
+  const { result } = await prepareMulti();
+  for (const second of [{ state: 'UNKNOWN', diag: 'CONFIRM_DETAIL' }, { state: 'SUBMITTED', orderNumber: 'bad' }, undefined]) {
+    const value = approvedJob(result, result.preparedRows);
+    const store = multiStore(), calls = [], sent = [];
+    const out = await prepareHttpJob(value, { env, ...store, readSubmissions: async () => null,
+      runVendor: submitVendor(calls, [{ state: 'SUBMITTED', orderNumber: '2026123100000001' }, second], { sent }) });
+    assert.equal(calls.length, 2); assert.deepEqual(sent, [0, 1]);
+    for (const n of [3, 7, 8]) { assert.equal(store.saved[n].state, 'UNKNOWN'); assert.match(store.saved[n].reason, /불명확/); }
+    const byLine = Object.fromEntries(out.details.map(d => [d.lineNo, d]));
+    for (const n of [3, 7, 8]) assert.equal(byLine[n].submissionState, 'UNKNOWN');
+    assert.equal(byLine[4].reason, EROUM_NOT_SENT_REASON); assert.equal(store.saved[4], undefined);
+    assert.equal(out.canSubmit, false);
+    const again = await prepareHttpJob(value, { env, ...store, readSubmissions: async () => store.saved, runVendor: () => assert.fail('재실행 자동 전송 금지') });
+    assert([3, 7, 8, 4].every(n => again.details.find(d => d.lineNo === n).status === 'HOLD'));
+  }
+});
+
+test('여러 상품 묶음의 한 행이라도 잠금에 실패하거나 승인 금액이 다르면 보내지 않는다', async () => {
+  const { result } = await prepareMulti();
+  const value = approvedJob(result, result.preparedRows);
+  const store = multiStore(), sent = [];
+  const lockRow = async lineNo => { store.events.push(['잠금', lineNo]); return lineNo !== 7; };
+  const out = await prepareHttpJob(value, { env, ...store, lockRow, readSubmissions: async () => null,
+    runVendor: submitVendor([], [{ state: 'SUBMITTED', orderNumber: '2026123100000001' }, { state: 'SUBMITTED', orderNumber: '2026123100000002' }], { sent }) });
+  assert.deepEqual(sent, [0]);
+  assert.equal(out.details.find(d => d.lineNo === 4).reason, EROUM_NOT_SENT_REASON);
+  // 같은 묶음 행끼리 1단계 금액이 다르면 첫 묶음부터 보내지 않는다.
+  const changed = structuredClone(result); changed.details.find(d => d.lineNo === 7).settlePrice = 999;
+  const store2 = multiStore(), sent2 = [];
+  const held = await prepareHttpJob(approvedJob(changed, changed.preparedRows), { env, ...store2, readSubmissions: async () => null,
+    runVendor: submitVendor([], [], { sent: sent2 }) });
+  assert.deepEqual(sent2, []); assert.equal(store2.events.length, 0);
+  assert(held.details.every(d => d.reason === APPROVED_AMOUNT_MISSING));
 });

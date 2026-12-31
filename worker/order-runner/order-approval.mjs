@@ -61,17 +61,34 @@ export function approvalAmountProblem(job) {
   return [...groups.values()].every(lineNos => groupApprovedAmount(job, lineNos)) ? null : APPROVED_AMOUNT_MISSING;
 }
 
-// 운영 페이지의 이로움 주문하기 전 검사(12-29). 금액 확인 결과에서 배송지 묶음(orderGroup)마다 상품 한 행이어야 한다.
-// 워커의 eroumScopeProblem(b2b-orders.mjs)과 같은 규칙이며 워커가 원본 행으로 다시 검사한다.
-export const EROUM_DESTINATION_SCOPE_REASON = "이로움은 배송지마다 상품 한 행만 주문할 수 있습니다. 같은 배송지에 상품이 2행 이상이거나 배송지 묶음을 확인하지 못하면 보류합니다.";
+// 운영 페이지의 이로움 주문하기 전 검사(12-29, 12-31 여러 상품). 금액 확인 결과의 배송지 묶음(orderGroup)마다 상품 1~30행,
+// 작업 전체 30행 이하다. 같은 묶음의 행은 원본 배송지 칸이 같고 다른 묶음과는 달라야 하며, 같은 묶음에 같은 상품·옵션이
+// 두 행이면 막는다. 워커의 eroumScopeProblem(b2b-orders.mjs)과 같은 범위이며 워커가 원본 행으로 다시 검사한다.
+export const EROUM_DESTINATION_SCOPE_REASON = "이로움은 배송지마다 상품 1~30행(작업 전체 30행 이하)까지 주문할 수 있습니다. 같은 배송지에 같은 상품·옵션이 2행 이상이거나 배송지 묶음을 확인하지 못하면 보류합니다.";
+const destinationText = row => JSON.stringify(["destination", "recipientName", "recipientPhone", "address", "addressDetail", "zipcode"]
+  .map(key => String(row?.[key] ?? "").normalize("NFC").replace(/\s+/g, " ").trim()));
 export function eroumDestinationProblem(job) {
   const rows = Array.isArray(job?.rows) ? job.rows : [];
   const details = Array.isArray(job?.report?.details) ? job.report.details : [];
   if (!rows.length || rows.length > 30 || details.length !== rows.length) return EROUM_DESTINATION_SCOPE_REASON;
   const lineNos = rows.map((row, index) => row?.lineNo ?? index + 1);
-  const groups = details.map(detail => detail?.orderGroup);
-  if (new Set(lineNos).size !== lineNos.length || !lineNos.every(lineNo => details.filter(detail => detail?.lineNo === lineNo).length === 1) ||
-      groups.some(group => !Number.isSafeInteger(group) || group < 1) || new Set(groups).size !== groups.length) return EROUM_DESTINATION_SCOPE_REASON;
+  if (new Set(lineNos).size !== lineNos.length || !lineNos.every(lineNo => details.filter(detail => detail?.lineNo === lineNo).length === 1)) return EROUM_DESTINATION_SCOPE_REASON;
+  const byGroup = new Map();
+  for (const [index, row] of rows.entries()) {
+    const detail = details.find(item => item?.lineNo === lineNos[index]);
+    const group = detail?.orderGroup;
+    if (!Number.isSafeInteger(group) || group < 1 || typeof detail.productId !== "string" || !detail.productId) return EROUM_DESTINATION_SCOPE_REASON;
+    if (!byGroup.has(group)) byGroup.set(group, []);
+    byGroup.get(group).push({ destination: destinationText(row), product: JSON.stringify([detail.productId, String(detail.optionName ?? "")]) });
+  }
+  const numbers = [...byGroup.keys()].sort((a, b) => a - b);
+  if (numbers.some((group, index) => group !== index + 1)) return EROUM_DESTINATION_SCOPE_REASON;
+  const destinations = [...byGroup.values()].map(members => members[0].destination);
+  if (new Set(destinations).size !== destinations.length) return EROUM_DESTINATION_SCOPE_REASON;
+  for (const members of byGroup.values()) {
+    if (members.length > 30 || members.some(member => member.destination !== members[0].destination) ||
+        new Set(members.map(member => member.product)).size !== members.length) return EROUM_DESTINATION_SCOPE_REASON;
+  }
   return null;
 }
 

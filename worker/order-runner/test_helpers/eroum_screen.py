@@ -108,6 +108,33 @@ def detail_page(number='2026123000000001', *, name='합성 상품', spec='색상
             f'<dd>{payment}</dd></div><div><dt>안내</dt><dd>합성</dd></div></dl></div></div></div>')
 
 
+def line(name='합성 상품', spec='수량 2개', unit='10,000원', supply='18,182원', vat='1,818원', total='20,000원', *, data_od_id=None):
+    return dict(name=name, spec=spec, unit=unit, supply=supply, vat=vat, total=total, data_od_id=data_od_id)
+
+
+def detail_lines_page(number='2026123000000001', lines=None, *, payment='월 마감 정산', heading=True, outside=False):
+    """12-31 실제 여러 상품 주문 상세 골격(값은 합성): 주문번호 하나, 상품마다 article.sd_od_card 하나
+    (dl.amounts + div.sd_od_item), 카드들은 div.sd_od_products의 제목 뒤에 나란히 온다."""
+    lines = lines if lines is not None else [line()]
+    def card(value):
+        return ('<article class="sd_od_card"><dl class="amounts">'
+                f'<div><dt>단가</dt><dd>{value["unit"]}</dd></div><div><dt>공급가액</dt><dd>{value["supply"]}</dd></div>'
+                f'<div><dt>부가세</dt><dd>{value["vat"]}</dd></div><div class="sum"><dt>총금액</dt><dd>{value["total"]}</dd></div></dl>'
+                f'<div class="sd_od_item" data-ct-id="1" data-od-id="{value["data_od_id"] or number}" data-status="준비">'
+                f'<img class="thumb"><div class="info"><div><span class="sale">판매</span></div>'
+                f'<p class="name">{value["name"]}</p><p class="spec">{value["spec"]}</p></div><dl class="state"></dl>'
+                '<div class="actions"><button class="barcode">바코드</button></div></div></article>')
+    cards = ''.join(card(v) for v in lines)
+    extra = card(lines[0]) if outside and lines else ''
+    return ('로그아웃<div class="sd_cart sd_od"><div class="sd_od_head"><div class="no"><span>주문번호</span>'
+            f'<strong>{number}</strong><span class="status_chips">접수</span></div><dl><div><dt>주문일시</dt><dd>합성</dd></div></dl></div>'
+            '<div class="sd_od_body"><div class="sd_od_products">' +
+            ('<div class="sd_od_heading"><h3>상품 정보</h3></div>' if heading else '') + cards + '</div>'
+            '<div class="sd_od_side"><div class="sd_cart_summary sd_od_summary"><dl><div><dt>총 상품금액</dt><dd>합성</dd></div></dl>'
+            '<dl class="pay_info"><div><dt>결제방식</dt>'
+            f'<dd>{payment}</dd></div><div><dt>안내</dt><dd>합성</dd></div></dl></div></div>{extra}</div></div>')
+
+
 def history_page(*numbers, uid='X' * 32):
     return '로그아웃' + ''.join(f'<a href="/shop/orderinquiryview.php?od_id={n}&uid={uid}">상세</a>' for n in numbers)
 
@@ -135,6 +162,9 @@ def ready_fields(rows=None, objects=None, source=None, *, delivery=3300):
     rows = rows or [row()]
     objects = objects or {rows[0]['mapping']['productId']: product()}
     recipient = dict(rows[0]['recipient'])
+    # prepare_eroum_group와 같은 규칙: 행별 비고가 다르면 배송 메모를 비운다(상품 줄에는 행별 원문).
+    if any(r['recipient']['memo'] != recipient['memo'] for r in rows):
+        recipient['memo'] = ''
     fields = eroum_order_form.build_fields(source or order_page(), rows, objects, recipient)
     totals = []
     for r in rows:

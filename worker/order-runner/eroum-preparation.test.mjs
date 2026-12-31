@@ -58,7 +58,7 @@ test('이로움 브리지는 준비만 전달하고 제출 콜백·비밀 상속
   }
 });
 
-test('이로움 옵션·다품목·분할 배송지 계획을 HTTP 준비에 전달하고 최종 제출 가능 표시는 끈다', async () => {
+test('이로움 옵션·다품목·분할 배송지 계획을 HTTP 준비에 전달하고 이로움 승인 금액이 갖춰질 때만 확정 가능으로 본다', async () => {
   let called=0;
   const value=job({rows:[row(),row(2,{productName:'DA-006 / 회색'}),row(3,{address:'시험로 2'})]});
   const result=await prepareHttpJob(value,{env,runVendor:async(vendor,groups,opts)=>{
@@ -69,6 +69,11 @@ test('이로움 옵션·다품목·분할 배송지 계획을 HTTP 준비에 전
   }});
   assert.equal(called,1,JSON.stringify(result.details)); assert.equal(result.details.length,3); assert.equal(result.canSubmit,false);
   assert(result.details.every(d=>d.status==='READY'));
+  // 12-31 같은 배송지 여러 상품도 확정할 수 있다. 결제방식·설치비·도서산간비까지 확인된 금액일 때만 확정 가능이다.
+  const full={vendor:'eroum',settlePrice:100,deliveryCharge:10,installationCharge:0,remoteAreaCharge:0,paymentMethod:'월 마감 정산'};
+  const ready=await prepareHttpJob(value,{env,runVendor:async(_,groups)=>({submissionReady:true,
+    details:groups.flatMap((g,i)=>g.rows.map(r=>({lineNo:r.lineNo,status:'READY',reason:'합성 준비',orderGroup:i+1,...full})))})});
+  assert.equal(ready.canSubmit,true);
   const disabled=await prepareHttpJob(value,{env:{},runVendor:()=>assert.fail('기본 꺼짐')});
   assert(disabled.details.every(d=>d.status==='HOLD'));
 });

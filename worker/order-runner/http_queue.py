@@ -247,7 +247,9 @@ def prepare_eroum_group(session, group, source, objects):
               'submission_ready': False, 'totals_recalculated': False}
     draft = OrderDraft(fields, report)
     draft.eroum_source = source
-    draft.eroum_product_name = str(objects[rows[0]['mapping']['productId']].get('it_name', '')).strip()
+    # 주문 상세 대조용 사이트 상품명(it_name). 묶음의 모든 상품을 기록한다(12-31 여러 상품).
+    draft.eroum_product_names = {r['mapping']['productId']: str(objects[r['mapping']['productId']].get('it_name', '')).strip()
+                                 for r in rows}
     draft.eroum_objects = {r['mapping']['productId']: objects[r['mapping']['productId']] for r in rows}
     draft.expected_fields = copy.deepcopy(fields)
     try:
@@ -491,8 +493,9 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
         raise LoginError('업체 로그인 설정 누락: ' + ', '.join(missing))
     if not groups or len(groups) > 30 or sum(len(g['rows']) for g in groups) > 30:
         raise LoginError('실행당 준비 범위 초과')
-    if vendor == 'eroum' and execution_mode == 'SUBMIT' and (len(groups) != 1 or len(groups[0]['rows']) != 1):
-        raise LoginError('이로움 제출은 프로세스당 한 배송지 한 상품 행만 허용')
+    # 제출은 프로세스당 배송지 묶음 하나(상품 1~30행, 12-31). 묶음마다 별도 프로세스·전송 1회다.
+    if vendor == 'eroum' and execution_mode == 'SUBMIT' and (len(groups) != 1 or not 1 <= len(groups[0]['rows']) <= 30):
+        raise LoginError('이로움 제출은 프로세스당 배송지 한 곳만 허용')
     session = session_factory(vendor, submit_mode=True) if session_factory is QueueSession and execution_mode == 'SUBMIT' else session_factory(vendor)
     drafts = []
     stop_requested = False
@@ -605,8 +608,8 @@ def run(vendor, groups, env, session_factory=QueueSession, execution_mode='PREPA
                 draft.expected_fields.clear()
                 if hasattr(draft, 'eroum_source'):
                     draft.eroum_source = ''
-                if hasattr(draft, 'eroum_product_name'):
-                    draft.eroum_product_name = ''
+                if hasattr(draft, 'eroum_product_names'):
+                    draft.eroum_product_names = {}
             session.clear()
 
 

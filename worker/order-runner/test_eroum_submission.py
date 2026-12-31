@@ -26,6 +26,7 @@ from http_submission import EROUM_FIELDS, ENDPOINTS, eroum_candidate, read_eroum
 ENV = {'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'eroum', 'EROUM_REFERENCE_PAYMENT_CONFIRMED': 'true'}
 OLD, NUMBER = '2026101400000001', '2026123000000001'
 PID = 'PRO2022102700012'
+NAMES = {PID: '합성 상품'}
 
 
 def response(text, code=200):
@@ -41,7 +42,7 @@ def draft(fields=None, objects=None):
                                 'amounts': {'settlePrice': 23300, 'deliveryCharge': 3300, 'installationCharge': 0, 'remoteAreaCharge': 0}})
     value.expected_fields = list(fields)
     value.eroum_source = order_page()
-    value.eroum_product_name = '합성 상품'
+    value.eroum_product_names = {PID: '합성 상품'}
     value.eroum_objects = objects or {PID: product()}
     mark_verified('eroum', value)
     return value
@@ -123,7 +124,8 @@ class SubmissionTests(unittest.TestCase):
                      lambda d: setattr(d, 'amount_verified_at', d.amount_verified_at - 301),
                      lambda d: setattr(d, 'eroum_source', order_page(onsubmit='return form_submit(this);')),
                      lambda d: setattr(d, 'eroum_source', order_page(new_address=False)),
-                     lambda d: setattr(d, 'eroum_objects', {}), lambda d: setattr(d, 'eroum_product_name', ' ')]
+                     lambda d: setattr(d, 'eroum_objects', {}), lambda d: setattr(d, 'eroum_product_names', {PID: ' '}),
+                     lambda d: setattr(d, 'eroum_product_names', {})]
         for index, mutate in enumerate(mutations):
             value = draft(); mutate(value); send = Mock()
             with self.subTest(index=index), learned(), self.assertRaises(LoginError):
@@ -151,8 +153,11 @@ class SubmissionTests(unittest.TestCase):
         for index, value in enumerate(bad):
             with self.subTest(index=index), self.assertRaises(LoginError):
                 validate_request('eroum', ENDPOINTS['eroum'], 'POST', value, value, totals_verified=True)
-        with self.assertRaisesRegex(LoginError, '한 상품 행'):
-            validate_request('eroum', ENDPOINTS['eroum'], 'POST', two, two, totals_verified=True)
+        # 12-31 여러 상품: 배송지 한 곳의 여러 상품 줄도 제출 검사를 통과한다. 같은 상품·옵션 두 줄은 막는다.
+        validate_request('eroum', ENDPOINTS['eroum'], 'POST', two, two, totals_verified=True)
+        same = ready_fields([__import__('eroum_screen').row(), __import__('eroum_screen').row(line=2)], {PID: product()})
+        with self.assertRaisesRegex(LoginError, '같은 상품·옵션'):
+            validate_request('eroum', ENDPOINTS['eroum'], 'POST', same, same, totals_verified=True)
 
     def test_rebuilt_fields_must_match_source_defaults_and_product_object(self):
         value = draft()
@@ -237,8 +242,8 @@ class DetailTests(unittest.TestCase):
         return replace(replace(replace(value, 'io_id[]', option), 'ct_qty[]', qty), 'ct_price[]', total)
 
     def test_new_detail_skeleton_with_and_without_option(self):
-        self.assertEqual(confirm_detail(detail_page(NUMBER, spec='수량 2개'), NUMBER, self.fields(), '합성 상품'), {})
-        self.assertEqual(confirm_detail(detail_page(NUMBER, spec='색상:회색 · 수량 2개'), NUMBER, self.fields('회색'), '합성 상품'), {})
+        self.assertEqual(confirm_detail(detail_page(NUMBER, spec='수량 2개'), NUMBER, self.fields(), NAMES), {})
+        self.assertEqual(confirm_detail(detail_page(NUMBER, spec='색상:회색 · 수량 2개'), NUMBER, self.fields('회색'), NAMES), {})
         big = detail_page(NUMBER, spec='수량 1,200개', unit='10원', supply='10,910원', vat='1,090원', total='12,000원')
         self.assertEqual(detail_snapshot(big)['items'][0]['quantity'], 1200)
         self.assertEqual(safe_structure(detail_page(NUMBER))['state'], 'CONFIRMED')
@@ -260,9 +265,10 @@ class DetailTests(unittest.TestCase):
                  (detail_page(NUMBER, spec='수량 2개').replace('<span>주문번호</span>', '<span>주문 번호</span>'), self.fields())]
         for index, (page, fields) in enumerate(cases):
             with self.subTest(index=index):
-                self.assertIsNone(confirm_detail(page, NUMBER, fields, '합성 상품'))
-        self.assertIsNone(confirm_detail(detail_page(NUMBER, spec='수량 2개'), NUMBER, self.fields(), ''))
-        self.assertEqual(safe_structure('상세 없음'), {'state': 'UNKNOWN', 'monthlySettlement': False, 'specKind': None, 'positions': []})
+                self.assertIsNone(confirm_detail(page, NUMBER, fields, NAMES))
+        self.assertIsNone(confirm_detail(detail_page(NUMBER, spec='수량 2개'), NUMBER, self.fields(), {PID: ''}))
+        self.assertIsNone(confirm_detail(detail_page(NUMBER, spec='수량 2개'), NUMBER, self.fields(), '합성 상품'))
+        self.assertEqual(safe_structure('상세 없음'), {'state': 'UNKNOWN', 'monthlySettlement': False, 'specKind': None, 'lines': 0, 'specKinds': [], 'positions': []})
 
     def test_history_links_and_detail_path_allowlist(self):
         html = history_page(NUMBER) * 3 + history_page(OLD)

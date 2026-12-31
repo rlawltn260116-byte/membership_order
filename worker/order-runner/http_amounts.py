@@ -140,7 +140,7 @@ def expected_price(row, unit):
 
 def mark_verified(vendor, draft):
     from http_submission import ENDPOINTS, validate_request
-    # 준비 단계 검사(submission=False)는 여러 상품 줄을 허용한다. 실제 제출은 한 줄·도서산간비 0원 등을 다시 검사한다.
+    # 준비 단계 검사(submission=False). 실제 제출은 줄별 재고·수량·금액 형식, 합계, 도서산간비 0원 등을 다시 검사한다.
     if vendor == 'eroum' and (draft.report.get('remote_quote_verified') is not True or
                               values(draft.fields, 'remote_area_fee_seen') != ['0']):
         raise LoginError('도서산간비 0원 견적 미확인')

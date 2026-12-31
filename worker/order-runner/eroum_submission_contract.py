@@ -99,8 +99,14 @@ def validate_draft(draft):
     check_rebuilt(source, draft.fields, getattr(draft, 'eroum_objects', None))
     if draft.report.get('address_mode') != 'new':
         raise LoginError('신규 배송지 검증 없음')
-    if not isinstance(getattr(draft, 'eroum_product_name', None), str) or not draft.eroum_product_name.strip():
+    # 제출 뒤 주문 상세는 상품명·옵션값으로 줄을 가린다. 줄마다 이름이 있고 서로 구분되어야 보낸다(12-31 여러 상품).
+    from eroum_order_detail import line_keys
+    names = getattr(draft, 'eroum_product_names', None)
+    if (not isinstance(names, dict) or set(names) != set(values(draft.fields, 'it_id[]')) or
+            any(not isinstance(v, str) or not v.strip() for v in names.values())):
         raise LoginError('상세 대조용 상품명 미확인')
+    if line_keys(draft.fields, names) is None:
+        raise LoginError('주문 상세에서 구분할 수 없는 상품 줄')
     # 줄바꿈 직렬화 차이는 지원 전까지 보류한다.
     if any('\r' in v or '\n' in v for k, v in draft.fields if k in ('od_memo', 'prodMemo[]')):
         raise LoginError('비고 줄바꿈 직렬화 확인 필요')

@@ -585,7 +585,7 @@ async function prepareReport(job: OrderJob, browser: Browser | null): Promise<Wo
   const suppliedContentProof = job.dashboardReview?.contentApprovalProof ?? "";
   const contentProofValid = /^[a-f0-9]{64}$/.test(suppliedContentProof) &&
     timingSafeEqual(Buffer.from(expectedContentProof), Buffer.from(suppliedContentProof));
-  // 여러 행 확정은 HTTP 보필과 HTTP 이로움(배송지마다 상품 한 행, 12-29)만 허용한다. 세부 범위는 prepareHttpJob·submissionProblem이 다시 검사한다.
+  // 여러 행 확정은 HTTP 보필과 HTTP 이로움(배송지마다 상품 1~30행, 12-29·12-31)만 허용한다. 세부 범위는 prepareHttpJob·submissionProblem이 다시 검사한다.
   const multiRowHttp = usesHttp(job) && (job.sourceSystem === "보필" || vendorFor(job.sourceSystem) === "eroum");
   const submitApproved =
     submitMode &&

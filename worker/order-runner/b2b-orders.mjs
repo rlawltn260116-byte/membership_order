@@ -316,15 +316,18 @@ export function planOrders(job) {
   return { rows, groups: [...groups.values()], partsOrders: rows.filter(row => row.partsOrder) };
 }
 
-// 이로움 제출 범위(사용자 지시 12-29): 배송지마다 상품 한 행, 배송지는 여러 곳 가능. 같은 배송지 상품 2행 이상과
-// 다른 업체 행이 섞인 작업은 보류한다. 설치비·도서산간비 0원과 월 마감 정산은 승인 금액(approvedAmount)에서 따로 검사한다.
-export const EROUM_SCOPE_REASON = "이로움은 배송지마다 상품 한 행만 주문할 수 있습니다. 같은 배송지에 상품이 2행 이상이거나 다른 업체 행이 섞이면 보류합니다.";
+// 이로움 제출 범위(사용자 지시 12-29, 12-31 여러 상품 승인): 배송지마다 상품 1~30행(작업 전체 30행 이하), 배송지는 여러 곳 가능.
+// 같은 배송지에 같은 상품·옵션이 2행 이상이거나(사이트 화면도 막고 주문 상세에서 구분할 수 없음) 다른 업체·보류 행이 섞인
+// 작업은 보류한다. 설치비·도서산간비 0원과 월 마감 정산은 묶음별 승인 금액(approvedAmount)에서 따로 검사한다.
+export const EROUM_SCOPE_REASON = "이로움은 배송지마다 상품 1~30행(작업 전체 30행 이하)까지 주문할 수 있습니다. 같은 배송지에 같은 상품·옵션이 2행 이상이거나 다른 업체·보류 행이 섞이면 보류합니다.";
 export const EROUM_NOT_SENT_REASON = "앞 주문 결과 확인 전이라 보내지 않음";
 export function eroumScopeProblem(job, plan = planOrders(job)) {
   if (!plan.groups.some(group => group.vendor === "eroum")) return null;
   const rows = Array.isArray(job?.rows) ? job.rows.length : 0;
-  return plan.groups.every(group => group.vendor === "eroum" && group.rows.length === 1) &&
-    plan.groups.length === rows && rows > 0 && rows <= 30 ? null : EROUM_SCOPE_REASON;
+  const grouped = plan.groups.reduce((total, group) => total + group.rows.length, 0);
+  const distinct = group => new Set(group.rows.map(row => JSON.stringify([row.mapping.productId, row.mapping.optionId]))).size === group.rows.length;
+  return plan.groups.every(group => group.vendor === "eroum" && group.rows.length >= 1 && group.rows.length <= 30 && distinct(group)) &&
+    grouped === rows && rows > 0 && rows <= 30 ? null : EROUM_SCOPE_REASON;
 }
 
 export function submissionProblem(job, env = process.env, time = Date.now()) {

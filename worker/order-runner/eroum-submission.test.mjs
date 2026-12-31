@@ -61,7 +61,7 @@ test('원장 예약·행 잠금 다음에 한 번 전송하며 재실행과 UNKN
   }
 });
 
-test('결제·설치비·도서산간비 승인 증명과 첫 한 행 범위를 고정하고 금액·상품·주소 변경을 거부한다',async()=>{
+test('결제·설치비·도서산간비 승인 증명과 같은 배송지 같은 상품·옵션 중복 보류를 고정하고 금액·상품·주소 변경을 거부한다',async()=>{
   for(const key of ['paymentMethod','installationCharge','remoteAreaCharge']) {
     const value=job(),before=submissionContent(value);value.report.details[0][key]=key==='paymentMethod'?'카드':1;
     assert.notEqual(submissionContent(value),before);assert(approvalAmountProblem(value));assert(submissionProblem(value,env));
@@ -72,7 +72,7 @@ test('결제·설치비·도서산간비 승인 증명과 첫 한 행 범위를 
     assert.equal(result.state,'HOLD');
   }
   for(const key of ['address','productName']){const value=job();value.rows[0][key]+='변경';assert(submissionProblem(value,env));}
-  const multi=job();multi.rows.push({...multi.rows[0],lineNo:2});sign(multi);assert.match(submissionProblem(multi,env),/배송지마다 상품 한 행/);
+  const multi=job();multi.rows.push({...multi.rows[0],lineNo:2});sign(multi);assert.match(submissionProblem(multi,env),/같은 상품·옵션이 2행 이상/);
 });
 
 test('이로움은 저장된 브라우저 세션이 있어도 HTTP만 사용하며 예전 제출 함수는 부작용 없이 차단한다',async()=>{

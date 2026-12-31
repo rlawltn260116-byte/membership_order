@@ -101,9 +101,10 @@ export async function runQueueVendor(vendor, groups, { env = process.env, spawn 
           prepared = { details: valid ? details.map(d => safeDetail(d)) : [],
             preparationReady: valid && details.every(d => d.status === 'READY') && event.cartVerified === true && event.preparationReady === true,
             submissionReady: valid && details.every((d) => d.status === "READY") && event.cartVerified === true &&
-              // 이로움: 준비는 여러 배송지를 한 프로세스에서, 제출은 배송지 하나씩 별도 프로세스로 한다. 어느 쪽이든 배송지마다 상품 한 행이다.
+              // 이로움: 준비는 여러 배송지를 한 프로세스에서, 제출은 배송지 하나씩 별도 프로세스로 한다. 배송지마다 상품 1~30행(12-31).
               (vendor === 'eroum' ? (submitMode ? event.submissionReady === true && groups.length === 1 : event.preparationReady === true) &&
-                groups.length >= 1 && groups.every(g => g.rows.length === 1) && details.every(d => approvedAmount({ ...d, vendor: 'eroum' })) : event.submissionReady === true),
+                groups.length >= 1 && groups.every(g => g.rows.length >= 1 && g.rows.length <= 30) && expected.length <= 30 &&
+                details.every(d => approvedAmount({ ...d, vendor: 'eroum' })) : event.submissionReady === true),
             sourceKey: typeof event.sourceKey === "string" ? event.sourceKey : "", reason: typeof event.reason === "string" ? event.reason : "HTTP 준비를 완료하지 못했습니다." };
           if (Array.isArray(event.sourceKeys)) prepared.sourceKeys = event.sourceKeys;
           handling = (async () => {
@@ -258,7 +259,8 @@ export async function prepareHttpJob(job, { env = process.env, runVendor = runQu
         else Object.assign(detail, { status: "HOLD", submissionState: submission?.state || "HOLD", reason: submission?.reason || result.reason || "제출 필드 검증 미완료로 HTTP 제출을 잠갔습니다." });
       }
       details.push(detail);
-      if (vendor === 'eroum' && !approvedAmount(detail)) canSubmit = false;
+      // 이로움은 월 마감 정산·설치비·도서산간비 0원까지 갖춘 승인 금액이어야 확정 가능으로 본다(보고에 업체 표시가 없어도 같은 규칙).
+      if (vendor === 'eroum' && !approvedAmount({ ...detail, vendor: 'eroum' })) canSubmit = false;
     }
     stopped = job.executionMode === "SUBMIT" && result.submission?.state !== "SUBMITTED";
     if (stopped) canSubmit = false;

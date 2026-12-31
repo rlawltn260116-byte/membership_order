@@ -125,14 +125,18 @@ class OrderFormTests(unittest.TestCase):
         with self.assertRaises(ScreenChangedError):
             form.validate_source(order_page())
 
-    def test_submit_process_accepts_only_one_group_with_one_row(self):
+    def test_submit_process_accepts_only_one_group(self):
+        # 12-31 여러 상품: 제출 프로세스는 배송지 묶음 하나(상품 1~30행)만 받는다. 묶음 둘 이상은 로그인 전에 막는다.
         flags = {'ENABLE_B2B_HTTP_SUBMIT': 'true', 'B2B_HTTP_SUBMIT_VENDORS': 'eroum', 'EROUM_REFERENCE_PAYMENT_CONFIRMED': 'true',
                  'ENABLE_B2B_HTTP_CART': 'true', 'ENABLE_EROUM_HTTP_PREPARE': 'true', 'EROUM_LOGIN_ID': 'mock', 'EROUM_LOGIN_PASSWORD': 'mock'}
-        for groups in ([group(), group(rows=[row(line=2)])], [group(rows=[row(), row(line=2)])]):
-            factory = Mock()
-            with self.subTest(groups=len(groups)), self.assertRaises(LoginError):
-                run('eroum', groups, flags, session_factory=factory, execution_mode='SUBMIT')
-            factory.assert_not_called()
+        factory = Mock()
+        with self.assertRaisesRegex(LoginError, '배송지 한 곳'):
+            run('eroum', [group(), group(rows=[row(line=2)])], flags, session_factory=factory, execution_mode='SUBMIT')
+        factory.assert_not_called()
+        factory = Mock()
+        with patch('http_queue.emit'):
+            run('eroum', [group(rows=[row(), row(line=2, product_id='PRO2', model='M')])], flags, session_factory=factory, execution_mode='SUBMIT')
+        factory.assert_called_once()
 
     def test_queue_group_builds_rows_and_holds_duplicates_or_mixed_recipients(self):
         rows = [row(quantity=2, memo='문 앞'), row(line=2, quantity=3, memo='직접 전달', product_id=OPT_PID,

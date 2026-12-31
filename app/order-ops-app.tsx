@@ -1191,7 +1191,7 @@ function VendorOrderDialog({ item, loading, notice, onClose, onUpload, onOpenJob
             ) : item.status === BOARD_STATUS.BEFORE ? (
               <Button variant="outline" disabled={loading || !action} onClick={() => onNoOrder(item)}>발주없음 표시</Button>
             ) : null}
-            <p className="text-xs text-slate-600">{!action ? "발주 방식 확인 전에는 업로드·예약·발주 완료 표시를 사용할 수 없습니다." : action.kind === "B2B_AUTO" ? "보필·이로움은 금액 확인 후 검토 수락하고 주문하기에서 승인 코드를 입력합니다. 이로움은 배송지마다 상품 한 행(배송지 여러 곳 가능), 월 마감 정산, 설치비·도서산간비 0원만 허용하며, 배송지별로 차례로 주문하다 앞 주문 결과가 확인되지 않으면 나머지는 보내지 않습니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
+            <p className="text-xs text-slate-600">{!action ? "발주 방식 확인 전에는 업로드·예약·발주 완료 표시를 사용할 수 없습니다." : action.kind === "B2B_AUTO" ? "보필·이로움은 금액 확인 후 검토 수락하고 주문하기에서 승인 코드를 입력합니다. 이로움은 배송지마다 상품 1~30행(배송지 여러 곳 가능, 같은 배송지에 같은 상품·옵션 2행은 보류), 월 마감 정산, 설치비·도서산간비 0원만 허용하며, 배송지별로 차례로 주문하다 앞 주문 결과가 확인되지 않으면 나머지는 보내지 않습니다." : "업로드하면 주문 관리 화면에서 시트 확인·저장한 뒤, 이 창이나 주문 상세에서 발주 형태에 맞는 초안을 만들고 보낸 뒤 완료 표시합니다."}</p>
             {notice ? <p className="rounded-lg bg-[#fff8e6] px-3 py-2 text-sm text-slate-800">{notice}</p> : null}
             <div className="space-y-3">
               <h3 className="text-sm font-semibold">오늘 올린 발주서 {item.jobs.length}개</h3>
@@ -2149,7 +2149,7 @@ function submissionProblem(job: Job, now = Date.now()): string | null {
   const report = job.report;
   if (!["보필", "이로움", "THK", "THKC", "eroum"].includes(job.sourceSystem ?? "")) return "실제 주문은 보필·이로움만 가능합니다. 다른 업체의 제출은 잠겨 있습니다.";
   if (!report || !["AWAITING_REVIEW", "REVIEWED"].includes(job.status)) return "최신 금액 확인 결과를 기다려 주세요.";
-  // 이로움은 배송지마다 상품 한 행(배송지 여러 곳 가능, 12-29). 워커가 원본 행으로 같은 규칙을 다시 검사한다.
+  // 이로움은 배송지마다 상품 1~30행(배송지 여러 곳 가능, 12-29·12-31). 워커가 원본 행으로 같은 규칙을 다시 검사한다.
   if (job.sourceSystem !== "보필") { const scopeProblem = eroumDestinationProblem(job); if (scopeProblem) return scopeProblem; }
   if (job.status === "REVIEWED" && job.dashboardReview?.decision !== "ACCEPTED") return "검토 수락 기록을 확인할 수 없습니다. 금액 확인을 다시 실행해 주세요.";
   if (report.holdRows > 0 || report.failedRows > 0 || report.details.some(detail => ["HOLD", "FAILED"].includes(detail.status))) return `보류 ${report.holdRows}건·실패 ${report.failedRows}건이 있어 주문할 수 없습니다. 아래 행별 사유를 확인해 주세요.`;

@@ -144,8 +144,10 @@ def validate_request(vendor, url, method, fields, expected_fields, *, totals_ver
         start = names.index('it_id[]')
         if names[start:start + len(EROUM_ROW_FIELDS) * rows] != EROUM_ROW_FIELDS * rows:
             raise LoginError('이로움 상품 줄 필드 순서 불일치')
-        if submission and rows != 1:
-            raise LoginError('최종 제출은 한 상품 행만 허용')
+        # 같은 상품·옵션 두 줄은 사이트 화면도 막고(overlap_chk) 상세에서도 구분할 수 없다. 합산 확인 전 보류한다.
+        pairs = list(zip(values(fields, 'it_id[]'), values(fields, 'io_id[]')))
+        if len(set(pairs)) != len(pairs):
+            raise LoginError('같은 상품·옵션 줄 중복')
         if one(fields, 'od_settle_case') != '월 마감 정산' or one(fields, 'pen_type') != '0':
             raise LoginError('결제·일반주문 분기 미확인')
         if one(fields, 'mb_order_approve') != '1':
@@ -154,10 +156,20 @@ def validate_request(vendor, url, method, fields, expected_fields, *, totals_ver
             raise LoginError('상품 요청사항 길이·줄바꿈 확인 필요')
         if submission:
             for key, value in {'remote_area_fee_seen': '0', 'checkUnload': '0', 'dc_id': '',
-                               'od_installation_cost': '0', 'stock_status[]': 'normal',
-                               'od_delivery_type': 'delivery1', 'od_b_addr_jibeon': ''}.items():
+                               'od_installation_cost': '0', 'od_delivery_type': 'delivery1', 'od_b_addr_jibeon': ''}.items():
                 if values(fields, key) != [value]:
                     raise LoginError('이로움 첫 제출 범위·결제·신규 배송지 미확인')
+            # 줄마다 정상 재고·기본 상품 유형·쿠폰 없음을 본다(12-31 여러 상품). 하나라도 다르면 보내지 않는다.
+            if values(fields, 'stock_status[]') != ['normal'] * rows or values(fields, 'io_type[]') != ['0'] * rows:
+                raise LoginError('이로움 첫 제출 범위·결제·신규 배송지 미확인')
+            if any(not re.fullmatch(r'[1-9]\d{0,2}', v) for v in values(fields, 'ct_qty[]')):
+                raise LoginError('상품 줄 수량 형식 미확인')
+            if any(not re.fullmatch(r'\d{1,15}', v) for v in values(fields, 'ct_price[]')):
+                raise LoginError('상품 줄 금액 형식 미확인')
+            # 주문 금액은 줄 금액의 합이다(calculate_order_price). 금액 검증이 채운 값끼리 다시 맞춰 본다.
+            if not re.fullmatch(r'\d{1,15}', one(fields, 'od_price')) or one(fields, 'org_od_price') != one(fields, 'od_price') or \
+                    int(one(fields, 'od_price')) != sum(int(v) for v in values(fields, 'ct_price[]')):
+                raise LoginError('상품 줄 금액 합계 불일치')
             if values(fields, 'od_temp_point'):
                 raise LoginError('추가 배송비·포인트 미확인')
             for key in ('cp_id[]', 'od_cp_id', 'sc_cp_id', 'cp_price[]', 'od_cp_price'):
@@ -328,7 +340,7 @@ def submit_eroum(session, draft, before, transport=None):
         if not path:
             return {'state': 'UNKNOWN', 'diag': 'CONFIRM_LINK'}
         detail = read_eroum_result(session, path, transport)
-        confirmation = confirm_detail(detail, number, draft.fields, draft.eroum_product_name)
+        confirmation = confirm_detail(detail, number, draft.fields, draft.eroum_product_names)
         if confirmation is None:
             return {'state': 'UNKNOWN', 'diag': 'CONFIRM_DETAIL'}
         return {'state': 'SUBMITTED', 'orderNumber': number, **confirmation}
